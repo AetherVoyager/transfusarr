@@ -335,8 +335,8 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         let problem = ""
         let ready = true
         let cfg = Config { qbit: Qbit {}, limits: Limits {} }
-        let (inbox, todo, room, room_ok, lines) = std.sync.Shared.with_mutex(hub, { mut l =>
-            let got = (l.inbox.clone(), l.todo.clone(), l.room.clone(), l.room_ok, l.irc.clone())
+        let (inbox, todo, rooms, lines) = std.sync.Shared.with_mutex(hub, { mut l =>
+            let got = (l.inbox.clone(), l.todo.clone(), l.rooms.clone(), l.irc.clone())
             l.inbox = []
             l.todo = []
             got
@@ -437,12 +437,17 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             for n in lines { if n.name == x.name { ok = std.num.max<u64>(ok, n.ok_at); why = n.problem.clone() } }
             if t > ok + 900 { lasting.push("${x.name}: no IRC announces: ${if why.is_empty() { "not connected" } else { why.clone() }}") }
         }
+        for x in cfg.trackers {
+            if !x.enabled || !x.matrix.enabled { continue }
+            let ok = started
+            let state = "connecting"
+            for n in rooms { if n.name == x.name { ok = std.num.max<u64>(ok, n.ok_at); state = n.state.clone() } }
+            if room_trouble(x.name, state, t - std.num.min<u64>(t, ok)) is .Some(why) { lasting.push(why.clone()) }
+        }
         let stuck: u64 = 0
         for h in held_now { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
         let report = health(Facts {
             ready: ready, problem: problem.clone(), issues: lasting,
-            room: if cfg.matrix.enabled { room } else { "off" },
-            room_idle_s: t - std.num.min<u64>(t, std.num.max<u64>(room_ok, started)),
             stuck: stuck, braked: s.braked, uploaded: total(meter), cap_gb: cfg.limits.cap_30d_gb, torrents: held_now.len(),
         }, t)
         std.sys.Fs.write_atomic(HEALTH, std.json.encode(report)) catch { _ => {} }
@@ -510,6 +515,8 @@ pub fn main() -> u8 {
         let where = "127.0.0.1:7475"
         for i in 0..args.len() { if args[i] == "--listen" && i + 1 < args.len() { where = args[i + 1].clone() } }
         let (addr, port) = parse_listen(where) catch { e => { say(e.why); return 2 } }
+        migrate()
+        sweep_signins()
         let s = load_state() catch { e => { say(e.why); return 1 } }
         let gate = Gate { account: load_account() catch { e => { say(e.why); return 1 } } }
         if gate.account is .None {
@@ -520,7 +527,7 @@ pub fn main() -> u8 {
         defer std.sync.Shared.release_mutex(move hub)
         scope {
             let a = fork { run_engine(hub, s.clone()) }
-            let b = fork { listen_forever(hub) }
+            let b = fork { rooms_forever(hub) }
             let d = fork { irc_forever(hub) }
             provide { Web(hub) } {
                 let options = http.ServeOptions { addr: addr, max_conns: 200, config: http.Config { max_body: 65_536 } }

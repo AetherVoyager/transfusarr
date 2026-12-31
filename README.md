@@ -40,7 +40,7 @@ Only a tracker marked "Tried with a real account" was tested for real, and only 
 ### Announces
 
 - **IRC** works for any tracker. For 28 of the built-in ones the server, channel and announcer are filled in; you add your nick and, if the site wants it, your NickServ password or IRC token. If an announce names the release's number, Transfusarr asks the tracker for exactly that one. Otherwise, and for feeds from Prowlarr or Jackett, it looks at the tracker's list right away, at most every 15 seconds.
-- **Matrix** works for one room, written by UNIT3D's chat bot.
+- **Matrix** works for any tracker whose room is written by UNIT3D's chat bot. Each tracker has its own room and its own sign-in. For Blutopia the room is filled in.
 
 The IRC server must offer TLS 1.3 with a valid certificate. Capybarabr, NordicQuality and SeedCore announce on a network that offers TLS 1.2 only, and Locadora without encryption, so these four are checked by their list. No tracker's IRC channel was tried with a real account yet.
 

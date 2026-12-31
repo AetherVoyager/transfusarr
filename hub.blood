@@ -20,19 +20,13 @@ pub struct Live {
     /// Result of the last connection test.
     pub result: str = ""
     pub result_at: u64 = 0
-    /// When the announce room last answered.
-    pub room_ok: u64 = 0
     /// Announces waiting for the engine.
     pub inbox: Vec<Ann> = []
-    pub room: str = "off"
-    pub room_problem: str = ""
-    pub code: str = ""
-    pub link: str = ""
-    pub heard: u64 = 0
-    pub heard_count: u64 = 0
     pub irc: Vec<IrcNow> = []
-    pub want_signin: bool = false
-    pub want_signout: bool = false
+    pub rooms: Vec<RoomNow> = []
+    /// Trackers whose Matrix sign-in the user asked to start, and those whose sign-in must go.
+    pub want_signin: Vec<str> = []
+    pub leaving: Vec<str> = []
     pub at: u64 = 0
     pub problem: str = ""
     /// When qBittorrent last answered, and what is wrong with it now.
@@ -62,6 +56,7 @@ pub fn check_config(c: Config) -> Option<str> {
         if names.contains(t.name) { return .Some("tracker ${t.name} is listed twice") }
         names.push(t.name.clone())
         if t.irc.enabled { if bad_irc(t.irc) is .Some(why) { return .Some("${t.name}: $why") } }
+        if t.matrix.enabled && !is_safe_url(t.matrix.homeserver) { return .Some("${t.name}: the Matrix server must start with https://") }
         if !t.enabled { continue }
         if bad_address(t) is .Some(why) { return .Some("${t.name}: $why") }
         if t.token.is_empty() { return .Some("${t.name}: the API key is empty") }
@@ -74,8 +69,25 @@ pub fn check_config(c: Config) -> Option<str> {
     if c.limits.cap_30d_gb > 0 && c.limits.cap_30d_gb < c.limits.max_upload_30d_gb { return .Some("the plan's upload limit is below the point where grabbing stops") }
     if c.limits.cap_30d_gb > 0 && c.limits.max_upload_30d_gb == 0 { return .Some("with a plan limit set, also set where grabbing stops") }
     if c.limits.stuck_h == 0 { return .Some("the stuck time must be at least 1 hour") }
-    if c.matrix.enabled && !is_safe_url(c.matrix.homeserver) { return .Some("the Matrix server must start with https://") }
     .None
+}
+
+/// Settings and Matrix sign-in of versions up to 0.2.5. Runs once at the start, before anything else reads them.
+pub fn migrate() needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(CONFIG) catch { _ => return }
+    let c = std.json.decode<Config>(text) catch { _ => return }
+    if c.matrix is .None { return }
+    let moved = move_room(mut c)
+    if c.matrix is .Some(o) { say("Matrix: the saved room belongs to ${o.tracker}, which is not set up; it is not used"); return }
+    if moved is .Some(name) {
+        let to = signin_file(name)
+        let old = std.sys.Fs.exists(OLD_SIGNIN) catch { _ => false }
+        let taken = std.sys.Fs.exists(to) catch { _ => false }
+        // The sign-in goes first: stopped in between, the next start does the rest.
+        if old && !taken { std.sys.Fs.rename(OLD_SIGNIN, to) catch { _ => { say("cannot move $OLD_SIGNIN to $to"); return } } }
+    }
+    std.sys.Fs.write_atomic(CONFIG, std.json.encode(c)) catch { _ => { say("cannot write $CONFIG"); return } }
+    if moved is .Some(name) { say("Matrix: the room is now part of $name") }
 }
 
 /// The settings; a first start has none yet and gets the defaults.

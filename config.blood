@@ -50,6 +50,7 @@ pub struct Tracker {
     /// UNIT3D sites warn below the required days whatever the ratio, so "days" is the default.
     pub rule: str = "days"
     pub irc: Irc = Irc {}
+    pub matrix: Matrix = Matrix {}
 }
 
 /// The Matrix room where a tracker announces new releases.
@@ -62,7 +63,16 @@ pub struct Matrix {
     pub sender: str = ""
     /// The text every announce starts with, in square brackets.
     pub label: str = ""
-    /// Name of the tracker in `trackers` that these announces belong to.
+}
+
+/// Up to 0.2.5 there was one room for all trackers, saved with the name of its tracker.
+@derive(std.Json)
+pub struct OldRoom {
+    pub enabled: bool = false
+    pub homeserver: str = ""
+    pub room: str = ""
+    pub sender: str = ""
+    pub label: str = ""
     pub tracker: str = ""
 }
 
@@ -77,7 +87,25 @@ pub struct Config {
     pub qbit: Qbit
     pub limits: Limits
     pub trackers: Vec<Tracker> = []
-    pub matrix: Matrix = Matrix {}
+    /// Only read, to move it to its tracker. Left out when empty: 0.2.5 cannot read a null here.
+    @std.Json(omit_empty: true)
+    pub matrix: Option<OldRoom> = .None
+}
+
+/// Moves the one room of older versions to its tracker, and returns that tracker's name.
+/// A room whose tracker is not set up stays where it is.
+pub fn move_room(mut c: Config) -> Option<str> {
+    let .Some(o) = c.matrix.clone() else { return .None }
+    if o.room.is_empty() { c.matrix = .None; return .None }
+    for i in 0..c.trackers.len() {
+        if c.trackers[i].name != o.tracker { continue }
+        if c.trackers[i].matrix.room.is_empty() {
+            c.trackers[i].matrix = Matrix { enabled: o.enabled, homeserver: o.homeserver.clone(), room: o.room.clone(), sender: o.sender.clone(), label: o.label.clone() }
+        }
+        c.matrix = .None
+        return .Some(o.tracker.clone())
+    }
+    .None
 }
 
 @derive(std.Json)
