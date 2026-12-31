@@ -1,4 +1,4 @@
-"""End-to-end checks against demo.py and matrix.py. Expects Transfusarr on 127.0.0.1:17475 as the systemd unit "vdemo"."""
+"""End-to-end checks against demo.py, matrix.py and irc.py. Expects Transfusarr on 127.0.0.1:17475 as the systemd unit "vdemo"."""
 import json,re,subprocess as sp,sys,time,urllib.request as r,urllib.error as e,urllib.parse as up,ssl,os
 B='http://127.0.0.1:17475'; D='/var/tmp/vdemo/data/'
 class N(r.HTTPRedirectHandler):
@@ -71,6 +71,24 @@ T('listening',until(lambda:'>listening<' in req('/')[2],25) is not None)
 i=ctl(dict(name='Agent.327.2017.2160p.WEB-DL.HEVC',gb=4.4)).decode().strip('"')
 room('say',**{'from':'@bot:test','body':f'[Demo] [NEW] someone has uploaded Agent.327.2017.2160p.WEB-DL.HEVC grab it now! [Category: Movie] [Type: WEB-DL] [Size: 4.4 GiB] [Freeleech: 100%] [Link: https://localhost:9443/torrents/{i}]'})
 T('announce grabbed',(x:=until(lambda:'Agent.327' in str(st()['grabs']),15)) is not None,f'{x}s')
+# IRC
+irc=lambda p,**k: json.loads(r.urlopen('http://127.0.0.1:16698/'+p+'?'+up.urlencode(k)).read())
+I=dict(server='localhost',port=16697,channel='#members',nick='demo-bot',enabled='1'); I['from']='Announcer'; IP='/settings/irc/demo'
+on=lambda:'>listening<' in (req('/settings?tab=announce')[2].split('demo on IRC')+[''])[1].split('</details>')[0]
+T('IRC nick with a line break is refused','may not contain' in req(IP,dict(I,nick='a\r\nQUIT'))[2])
+req(IP,dict(I,**{'pass':'wrong-pass'})); T('wrong IRC password is explained',until(lambda:'refused the login' in req('/settings?tab=announce')[2] or 'need to be signed in' in req('/settings?tab=announce')[2],25) is not None and not on())
+T('IRC password must be typed again for another server','IRC password' in req(IP,dict(I,server='other.example'))[2])
+req(IP,dict(I,server='127.0.0.1',**{'pass':'irc-pass'})); T('a certificate for another name is refused',until(lambda:'no secure connection' in req('/settings?tab=announce')[2],25) is not None)
+req(IP,dict(I,**{'pass':'irc-pass'})); T('IRC signed in and joined',(x:=until(on,25)) is not None,f'{x}s')
+T('answers a ping','PONG :demo-bot' in irc('log'))
+T('IRC password never shown',not any('irc-pass' in req(p)[2] for p in('/settings?tab=announce','/logs')))
+i=ctl(dict(name='Charge.2022.2160p.WEB-DL.HEVC',gb=3.3)).decode().strip('"')
+irc('say',**{'from':'someone','to':'#members','body':f'fake https://localhost:9443/torrents/{i}'}); time.sleep(1.5); T('others in the channel are ignored',i not in str(st()['seen'][0]['ids']))
+irc('say',**{'from':'announcer','to':'#members','body':f'[Movies] Charge [https://localhost:9443/torrents/{i}] [3.3 GiB]'}); T('IRC announce grabbed',(x:=until(lambda:'Charge.2022' in str(st()['grabs']),15)) is not None,f'{x}s')
+ctl(dict(name='Wing.It.2023.1080p.WEB.H264',gb=1.3)); irc('say',**{'from':'Announcer','to':'#members','body':'Wing It is here, grab it now!'}); T('announce without a number checks the list',(x:=until(lambda:'Wing.It' in str(st()['grabs']),32)) is not None,f'{x}s')
+irc('kill'); T('IRC drop is noticed',until(lambda:not on(),10) is not None); T('IRC comes back',(x:=until(on,30)) is not None,f'{x}s')
+req(IP,dict(I,channel='#gated',invite='Gate let-me-in 123')); T('asks for an invite, then joins',(x:=until(lambda:on() and 'PRIVMSG Gate :let-me-in 123' in irc('log'),25)) is not None,f'{x}s')
+req(IP,dict(I,channel='#gated',enabled='')); T('IRC off',until(lambda:'QUIT' in irc('log') and not on(),10) is not None)
 ctl(dict(name='Glass.Half.2015.1080p.WEB.H264',gb=.9,free='0'))
 G=dict(pick='torznab',name='feed',url='https://localhost:9443/1/',days='')
 req('/settings/add',dict(G,token='nope')); T('feed with a wrong key is not added',until(lambda:'feed failed: the feed refused' in req('/settings?tab=indexers')[2]) is not None)

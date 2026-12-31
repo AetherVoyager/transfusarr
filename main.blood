@@ -316,6 +316,8 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
     let usage_next: u64 = 0
     let meter = Meter {}
     let polled: Vec<(str, u64)> = []
+    // Trackers with an announce that only a look at their list can explain.
+    let nudged: Vec<str> = []
     let issues: Vec<Issue> = []
     let last_problem = ""
     let sid = ""
@@ -327,8 +329,8 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         let problem = ""
         let ready = true
         let cfg = Config { qbit: Qbit {}, limits: Limits {} }
-        let (inbox, todo, room, room_ok) = std.sync.Shared.with_mutex(hub, { mut l =>
-            let got = (l.inbox.clone(), l.todo.clone(), l.room.clone(), l.room_ok)
+        let (inbox, todo, room, room_ok, lines) = std.sync.Shared.with_mutex(hub, { mut l =>
+            let got = (l.inbox.clone(), l.todo.clone(), l.room.clone(), l.room_ok, l.irc.clone())
             l.inbox = []
             l.todo = []
             got
@@ -382,18 +384,24 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
                 }
             }
             for a in inbox {
+                if a.id.is_empty() {
+                    // The announce named no release we can ask for: look at the tracker's list instead.
+                    if !nudged.contains(a.tracker) { nudged.push(a.tracker.clone()) }
+                    continue
+                }
                 let r: Result<(), Oops> = try hear(cfg, a, mut s, usage, held_now, sid)
-                if r is .Err(e) { note(mut s, "${a.tracker}: announce of ${a.name}: ${e.why}") }
+                if r is .Err(e) { note(mut s, "${a.tracker}: announce of ${if a.name.is_empty() { a.id.clone() } else { a.name.clone() }}: ${e.why}") }
             }
             steer(cfg, mut s, usage, total(meter), held_now, sid)?
             clean(cfg, mut s, held_now, sid)?
             for t in cfg.trackers {
                 if !t.enabled { settle(mut issues, t.name, ""); continue }
                 let due = true
-                for i in 0..polled.len() { if polled[i].0 == t.name { due = now >= polled[i].1 + t.poll_s } }
+                for i in 0..polled.len() { if polled[i].0 == t.name { due = now >= polled[i].1 + if nudged.contains(t.name) { 15 } else { t.poll_s } } }
                 if !due { continue }
                 polled.retain({ p => p.0 != t.name })
                 polled.push((t.name.clone(), now))
+                nudged.retain({ n => n != t.name })
                 // One tracker being down must not stop the others.
                 let r: Result<(), Oops> = try poll(cfg, t, mut s, usage, held_now, sid)
                 match r { .Ok(_) => settle(mut issues, t.name, ""), .Err(e) => settle(mut issues, t.name, e.why) }
@@ -416,6 +424,13 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         // servmon hears of a tracker only after three failures in a row.
         let lasting: Vec<str> = []
         for x in issues { if x.times >= 3 { lasting.push("${x.name}: ${x.why}") } }
+        for x in cfg.trackers {
+            if !x.enabled || !x.irc.enabled { continue }
+            let ok = started
+            let why = ""
+            for n in lines { if n.name == x.name { ok = std.num.max<u64>(ok, n.ok_at); why = n.problem.clone() } }
+            if t > ok + 900 { lasting.push("${x.name}: no IRC announces: ${if why.is_empty() { "not connected" } else { why.clone() }}") }
+        }
         let stuck: u64 = 0
         for h in held_now { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
         let report = health(Facts {
@@ -495,12 +510,14 @@ pub fn main() -> u8 {
         scope {
             let a = fork { run_engine(hub, s.clone()) }
             let b = fork { listen_forever(hub) }
+            let d = fork { irc_forever(hub) }
             provide { Web(hub) } {
                 let options = http.ServeOptions { addr: addr, max_conns: 200, config: http.Config { max_body: 65_536 } }
                 http.serve_with(port, options, |_ms: u64| -> http.TickAction { http.TickAction.Continue }) catch { _ => { say("cannot listen on $where"); assert false } }
             }
             a.join_ok()
             b.join_ok()
+            d.join_ok()
         }
     }
     0

@@ -1,0 +1,97 @@
+namespace transfusarr.irc_tests
+
+priv fn set() -> transfusarr.Irc {
+    transfusarr.Irc { enabled: true, server: "irc.example.org", channel: "#announce", from: "Bot, Bot2", nick: "me-bot", pass: "pw" }
+}
+
+priv fn feed(i: transfusarr.Irc, mut t: transfusarr.Talk, text: str, mut out: Vec<str>) -> Option<str> {
+    let .Some(l) = transfusarr.read_line(text) else { return .None }
+    transfusarr.step_irc(i, mut t, l, 100, mut out)
+}
+
+test "lines are taken apart" {
+    let .Some(l) = transfusarr.read_line("@time=1 :Bot!b@host PRIVMSG  #announce :two words: here") else { assert false; return }
+    assert l.from == "Bot" && l.cmd == "PRIVMSG" && l.args == ["#announce", "two words: here"]
+    let .Some(p) = transfusarr.read_line("PING :abc") else { assert false; return }
+    assert p.from.is_empty() && p.cmd == "PING" && p.args == ["abc"]
+    for bad in ["", " ", ":onlyprefix", "@tags"] { assert transfusarr.read_line(bad) is .None }
+}
+
+test "colours and other bytes are taken out" {
+    let s: str = "\u{3}04,01[New]\u{3}\u{2} caf\u{e9} \u{3}12https://t/torrents/55\u{f}"
+    let b: [u8] = s
+    assert transfusarr.plain(b) == "[New] caf?? https://t/torrents/55"
+}
+
+test "the release number is found in the usual forms" {
+    for x in [
+        ("[Movies] Demo 2009 [11 GiB] https://t.example/torrents/10026 by someone", "10026"),
+        ("Name [Demo 2024] Size [44.06 MB] Url [https://t.example/torrents/download/1231]", "1231"),
+        ("[TV] [Demo] [TORRENT ID: 10837] [2.1 GiB]", "10837"),
+        ("0:2:0:0:12878:9939320728:1774760500:203489|WEB-DL/1080p|2022|Demo: the 2nd|someone", "12878"),
+        ("Demo has uploaded something, grab it now!", ""),
+        ("https://t.example/torrents/x9", ""),
+        ("https://t.example/torrents/99999999999999", ""),
+        ("1:2:3|x", ""),
+        ("", ""),
+    ] { assert transfusarr.number_in(x.0) == x.1 }
+}
+
+test "signs in with SASL, joins, and hears only the announcer" {
+    let i = set()
+    let t = transfusarr.Talk { nick: "me-bot" }
+    let out = transfusarr.first_words(i)
+    assert out == ["CAP REQ :sasl", "NICK me-bot", "USER transfusarr 0 * :transfusarr"]
+    out.clear()
+    let _ = feed(i, mut t, ":s CAP * ACK :sasl", mut out)
+    let _ = feed(i, mut t, "AUTHENTICATE +", mut out)
+    let _ = feed(i, mut t, ":s 903 me-bot :ok", mut out)
+    assert out == ["AUTHENTICATE PLAIN", "AUTHENTICATE bWUtYm90AG1lLWJvdABwdw==", "CAP END"]
+    out.clear()
+    let _ = feed(i, mut t, ":s 001 me-bot :welcome", mut out)
+    assert out == ["JOIN #announce"]
+    assert feed(i, mut t, ":other!x@y JOIN #announce", mut out) is .None && !t.in_channel
+    let _ = feed(i, mut t, ":me-bot!x@y JOIN :#Announce", mut out)
+    assert t.in_channel
+    assert feed(i, mut t, ":bot2!x@y PRIVMSG #announce :hello there", mut out) == .Some("hello there")
+    for no in [":evil!x@y PRIVMSG #announce :x", ":Bot!x@y PRIVMSG me-bot :x", ":Bot!x@y PRIVMSG #other :x"] { assert feed(i, mut t, no, mut out) is .None }
+}
+
+test "falls back to NickServ, and waits before joining" {
+    let i = transfusarr.Irc { account: "acc", invite: "Gate invite me 123", ..set() }
+    let t = transfusarr.Talk { nick: "me-bot" }
+    let out: Vec<str> = []
+    let _ = feed(i, mut t, ":s CAP * NAK :sasl", mut out)
+    let _ = feed(i, mut t, ":s 433 * me-bot :in use", mut out)
+    let _ = feed(i, mut t, ":s 001 me-bot_ :welcome", mut out)
+    assert out == ["CAP END", "NICK me-bot_", "PRIVMSG NickServ :IDENTIFY acc pw"] && t.join_at == 105
+    out.clear()
+    let _ = feed(i, mut t, ":s 900 me-bot_ x acc :signed in", mut out)
+    assert out == ["PRIVMSG Gate :invite me 123", "JOIN #announce"]
+    let _ = feed(i, mut t, ":s 473 me-bot_ #announce :Cannot join channel (+i)", mut out)
+    assert t.problem.contains("Cannot join") && t.join_at == 160
+    out.clear()
+    let _ = feed(i, mut t, ":Gate!x@y INVITE me-bot_ :#announce", mut out)
+    let _ = feed(i, mut t, "PING :tok", mut out)
+    assert out == ["JOIN #announce", "PONG :tok"]
+}
+
+test "settings that could carry a second command are refused" {
+    assert transfusarr.bad_irc(set()) is .None
+    for bad in [
+        transfusarr.Irc { nick: "a\r\nQUIT", ..set() }, transfusarr.Irc { nick: "a b", ..set() }, transfusarr.Irc { nick: "", ..set() },
+        transfusarr.Irc { channel: "announce", ..set() }, transfusarr.Irc { channel: "#a,#b", ..set() }, transfusarr.Irc { pass: "a\nb", ..set() },
+        transfusarr.Irc { server: "https://irc.example.org", ..set() }, transfusarr.Irc { port: 0, ..set() }, transfusarr.Irc { invite: "word", ..set() },
+        transfusarr.Irc { invite: "a b\nc", ..set() }, transfusarr.Irc { from: "", ..set() },
+    ] { assert transfusarr.bad_irc(bad) is .Some(_) }
+}
+
+test "every known IRC channel belongs to a known tracker and is usable" {
+    let n: u64 = 0
+    for k in transfusarr.known() {
+        let .Some(i) = transfusarr.known_irc(k.name) else { continue }
+        n += 1
+        assert transfusarr.bad_irc(transfusarr.Irc { nick: "me", ..i }) is .None
+    }
+    assert n == 28
+}

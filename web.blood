@@ -225,7 +225,11 @@ priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
     let h = "<div class='pulse'><div class='vessel' aria-hidden='true'><svg viewBox='0 0 200 256'><defs><clipPath id='drop'><path d='$DROP'/></clipPath></defs><path class='glass' d='$DROP'/><g clip-path='url(#drop)'><g class='level' data-flow='upload' style='--fill:$fill'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/></g></g></svg></div><div><p class='figure'>${gb(up)}</p><p class='lead'>$of</p>$slowed<dl class='facts'><dt>Disk</dt><dd>$disk</dd><dt>Announces</dt>"
     let room = if l.room == "listening" { "<span class='ok'>listening</span>, last one ${ago(l.heard, now)}" } else { "<span class='warn'>${esc(l.room)}</span>" }
-    h.push("<dd>$room</dd>")
+    if l.irc.is_empty() || l.room != "off" { h.push("<dd>${if l.irc.is_empty() { "" } else { "Matrix: " }}$room</dd>") }
+    for x in l.irc {
+        let is = if x.state == "listening" { "<span class='ok'>listening</span>, last one ${ago(x.heard, now)}" } else { "<span class='warn'>${esc(x.state)}</span>" }
+        h.push("<dd>${esc(x.name)}: $is</dd>")
+    }
     if c is .Some(x) {
         let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what it would take" }
         let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
@@ -332,6 +336,33 @@ priv fn add_form(c: Config) -> str {
     h
 }
 
+/// One tracker's IRC settings. What we know of the tracker is filled in until something is saved.
+priv fn irc_form(t: Tracker, l: Live) -> str {
+    let i = t.irc.clone()
+    let known = false
+    if i.server.is_empty() { if known_irc(t.name) is .Some(k) { i = k.clone(); known = true } }
+    let (state, cls, problem, count): (str, str, str, u64) = ("off", "dim", "", 0)
+    if t.irc.enabled { state = if t.enabled { "connecting" } else { "off, because the tracker is off" }; cls = "warn" }
+    for x in l.irc { if x.name == t.name { state = x.state.clone(); cls = if x.state == "listening" { "ok" } else { "warn" }; problem = x.problem.clone(); count = x.count } }
+    let open = if known || t.irc.enabled { " open" } else { "" }
+    let h = "<details class='panel'$open><summary><h2>${esc(t.name)} on IRC</h2><span class='$cls'>${esc(state)}</span></summary>"
+    if !problem.is_empty() { h.push("<p class='bad'>${esc(problem)}</p>") }
+    if t.irc.enabled { h.push("<p class='dim'>Heard $count since it connected.</p>") }
+    if known { h.push("<p class='dim'>The server, channel and announcer are filled in as we know them. Add your nick; the site's wiki says whether it needs an account.</p>") }
+    h.push("<form method='post' action='/settings/irc/${esc(t.name)}'><div class='fields'>")
+    h.push(input("Server", "server", "text", i.server, "Always over TLS"))
+    h.push(input("Port", "port", "number", "${i.port}", ""))
+    h.push(input("Channel", "channel", "text", i.channel, "Starts with #"))
+    h.push(input("Announcer", "from", "text", i.from, "The bot's nick. Anyone else is ignored"))
+    h.push(input("Your nick", "nick", "text", i.nick, "Not the one you chat with: use a second one, such as yourname-bot"))
+    h.push(input("Account", "account", "text", i.account, "NickServ or SASL account, if it differs from the nick"))
+    h.push(input("Password", "pass", "password", "", if i.pass.is_empty() { "Your NickServ password, or the site's IRC token. Empty: no sign-in" } else { "Saved. Leave empty to keep it" }))
+    h.push(input("Invite", "invite", "password", "", if i.invite.is_empty() { "Only if the channel needs one: the bot's nick, then what to send it" } else { "Saved. Leave empty to keep it" }))
+    h.push(check("Listen on IRC", "enabled", i.enabled, "Connects within seconds, and stays connected"))
+    h.push("</div><button>Save IRC</button></form></details>")
+    h
+}
+
 priv fn settings(c: Config, l: Live, tab: str) -> str {
     let h = "<div class='tabs'>"
     for t in [("app", "General"), ("client", "qBittorrent"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account")] {
@@ -353,6 +384,8 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
             h.push(add_form(c))
         },
         "announce" => {
+            h.push("<p class='dim' style='margin-bottom:1.4rem'>Announces make grabs near instant. Without them Transfusarr checks each tracker's list every few minutes. Most trackers announce on IRC, a few on Matrix.</p>")
+            for t in c.trackers { h.push(irc_form(t, l)) }
             h.push("<div class='panel'><h2>Matrix announce room</h2>")
             let cls = if l.room == "listening" { "ok" } else { "warn" }
             h.push("<p>Status: <span class='$cls'>${esc(l.room)}</span></p>")
@@ -364,7 +397,7 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
             } else {
                 h.push("<p class='dim'>You approve Transfusarr in your own browser; it never sees your Matrix password.</p><form method='post' action='/settings/signin' style='margin-top:1rem'><button>Connect Matrix</button></form>")
             }
-            h.push("</div><form class='panel' method='post' action='/settings/room'><h2>Where to listen</h2><p class='dim'>Announces make grabs near instant. Without them Transfusarr checks the tracker's list. Heard ${l.heard_count} since the last start.</p><div class='fields'>")
+            h.push("</div><form class='panel' method='post' action='/settings/room'><h2>Matrix room to listen in</h2><p class='dim'>Heard ${l.heard_count} since the last start.</p><div class='fields'>")
             h.push(input("Matrix server", "homeserver", "text", c.matrix.homeserver, ""))
             h.push(input("Room", "room", "text", c.matrix.room, ""))
             h.push(input("Announcer", "sender", "text", c.matrix.sender, "Messages from anyone else are ignored"))
@@ -527,10 +560,28 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
         16 => {
             let m = c.matrix.clone()
             if m.homeserver.is_empty() || m.room.is_empty() || m.sender.is_empty() || m.label.is_empty() || m.tracker.is_empty() {
-                fail Oops { why: "first fill in and save all fields under Where to listen" }
+                fail Oops { why: "first fill in and save all fields under Matrix room to listen in" }
             }
             c.matrix.enabled = true
             "/settings?tab=announce"
+        },
+        18 => {
+            let at = index_of(c, name)?
+            let old = c.trackers[at].irc.clone()
+            let i = Irc {
+                enabled: get(f, "enabled") == "1", server: get(f, "server").lower(), port: num(f, "port", 65_535)?, channel: get(f, "channel"),
+                from: get(f, "from"), nick: get(f, "nick"), account: get(f, "account"), pass: get(f, "pass"), invite: get(f, "invite"),
+            }
+            // A saved password must not follow a changed address.
+            if i.server == old.server && i.port == old.port {
+                if i.pass.is_empty() { i.pass = old.pass.clone() }
+                if i.invite.is_empty() { i.invite = old.invite.clone() }
+            } else if (!old.pass.is_empty() && i.pass.is_empty()) || (!old.invite.is_empty() && i.invite.is_empty()) {
+                fail Oops { why: "enter the IRC password and invite again when changing the server" }
+            }
+            if i.enabled { if bad_irc(i) is .Some(why) { fail Oops { why: why } } }
+            c.trackers[at].irc = i
+            "/settings?tab=announce&saved=1"
         },
         17 => { c.matrix.enabled = false; "/settings?tab=announce" },
         _ => fail Oops { why: "unknown form" },
@@ -594,6 +645,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Post, "/settings/tracker/{name}", 13)?
         b.add(.Post, "/settings/add", 25)?
         b.add(.Post, "/settings/room", 15)?
+        b.add(.Post, "/settings/irc/{name}", 18)?
         b.add(.Post, "/settings/signin", 16)?
         b.add(.Post, "/settings/signout", 17)?
         b.add(.Post, "/torrent/keep", 20)?
@@ -735,7 +787,9 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
                     },
                     _ => {
                         let tab = get(query, "tab")
-                        let waiting = (tab == "announce" && (!l.code.is_empty() || l.room != "off")) || (get(query, "wait") == "1" && l.result == "Testing...")
+                        let joining = false
+                        for x in l.irc { if x.state != "listening" { joining = true } }
+                        let waiting = (tab == "announce" && (joining || !l.code.is_empty() || l.room != "off")) || (get(query, "wait") == "1" && l.result == "Testing...")
                         shell("Settings", "Settings", if waiting { 3 } else { 0 }, l, "$saved${settings(c, l, tab)}")
                     },
                 },

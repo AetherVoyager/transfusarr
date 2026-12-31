@@ -17,13 +17,13 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 
 ## What it does
 
-- **Grabs fast.** Where a tracker announces on Matrix, it grabs within seconds. Everywhere else it checks the tracker's list every few minutes.
+- **Grabs fast.** Where a tracker announces on IRC or Matrix, it grabs within seconds. Everywhere else it checks the tracker's list every few minutes.
 - **Protects your account.** A torrent goes only after the site's required seeding days, plus a safety margin you choose.
 - **Stays within your plan.** Near your 30-day upload limit it stops grabbing and slows its own uploads. Slow torrents still count as seeding.
 - **Watches the disk.** It never takes a release that would not fit.
 - **Leaves your torrents alone.** It only touches what it added itself, marked with the tag `transfusarr` in qBittorrent.
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.
-- **Is small.** One program without a database, using about 11 MB of memory in our tests.
+- **Is small.** One program without a database, using about 13 MB of memory in our tests.
 
 It works with one torrent client, qBittorrent. Check that your tracker allows automation before you use it.
 
@@ -37,7 +37,12 @@ It works with one torrent client, qBittorrent. Check that your tracker allows au
 
 Only a tracker marked "Tried with a real account" was tested for real, and only its connection. Always compare the seeding days with the site's own rules. A feed that states the required seeding time of a release is believed when it asks for more than your filter: that release is skipped.
 
-Instant announces work on Matrix only for now. IRC is planned.
+### Announces
+
+- **IRC** works for any tracker. For 28 of the built-in ones the server, channel and announcer are filled in; you add your nick and, if the site wants it, your NickServ password or IRC token. If an announce names the release's number, Transfusarr asks the tracker for exactly that one. Otherwise, and for feeds from Prowlarr or Jackett, it looks at the tracker's list right away, at most every 15 seconds.
+- **Matrix** works for one room, written by UNIT3D's chat bot.
+
+The IRC server must offer TLS 1.3 with a valid certificate. Capybarabr, NordicQuality and SeedCore announce on a network that offers TLS 1.2 only, and Locadora without encryption, so these four are checked by their list. No tracker's IRC channel was tried with a real account yet.
 
 | Filters | Releases |
 |---|---|
@@ -74,7 +79,7 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 1. **Settings, qBittorrent:** address, user and password of its Web UI.
 2. **Settings, Trackers:** pick your tracker and paste its API key. It is tested, then added.
 3. **Filters:** what to grab. Check that the required seeding days match the site's rules.
-4. **Settings, Announces** (optional): connect Matrix. You approve it in your own browser.
+4. **Settings, Announces** (optional): connect to your tracker's IRC channel, or to Matrix, which you approve in your own browser.
 5. Watch the Releases page for a day, then switch on **Grab** and **Remove** under Settings.
 
 ### When a torrent is removed
@@ -103,7 +108,7 @@ Forgot the password? Run `transfusarr reset-login` in its data folder (with Dock
 
 ## Try it without a tracker
 
-`tests/demo.py` and `tests/matrix.py` imitate a tracker, qBittorrent and an announce room. The screenshots above come from them.
+`tests/demo.py`, `tests/matrix.py` and `tests/irc.py` imitate a tracker, qBittorrent and the announce rooms. The screenshots above come from them.
 
 ## Credits
 

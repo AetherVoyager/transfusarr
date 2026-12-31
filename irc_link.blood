@@ -1,0 +1,209 @@
+/// Keeps one IRC connection per tracker and hands announces to the engine.
+namespace transfusarr
+
+/// What the page shows about one tracker's IRC connection.
+pub struct IrcNow {
+    pub name: str
+    pub state: str = "connecting"
+    pub problem: str = ""
+    pub heard: u64 = 0
+    pub count: u64 = 0
+    pub ok_at: u64 = 0
+    /// The settings this connection was made with, and whether it should end.
+    pub key: str = ""
+    pub stop: bool = false
+    pub by_number: bool = false
+    pub irc: Irc = Irc {}
+    /// Whether a task has taken this connection on.
+    pub taken: bool = false
+}
+
+priv fn with_irc(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, state: str, problem: str, ok_at: u64) {
+    std.sync.Shared.with_mutex(hub, { mut l =>
+        for i in 0..l.irc.len() {
+            if l.irc[i].name != name { continue }
+            l.irc[i].state = state.clone()
+            l.irc[i].problem = problem.clone()
+            if ok_at > 0 { l.irc[i].ok_at = ok_at }
+        }
+    })
+}
+
+priv fn stopped(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str) -> bool {
+    std.sync.Shared.with_mutex(hub, { l =>
+        let end = true
+        for x in l.irc { if x.name == name { end = x.stop } }
+        end
+    })
+}
+
+priv fn put_ann(hub: std.sync.Shared<std.sync.Mutex<Live>>, a: Ann, now: u64) {
+    std.sync.Shared.with_mutex(hub, { mut l =>
+        for i in 0..l.irc.len() { if l.irc[i].name == a.tracker { l.irc[i].heard = now; l.irc[i].count += 1 } }
+        if l.inbox.len() < 500 { l.inbox.push(a.clone()) }
+    })
+}
+
+priv fn ms_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Connects and proves the server's identity. Every failure closes the socket.
+priv fn dial(i: Irc) -> tls.io.Stream needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { Oops } {
+    let name = tls.ServerName.parse(i.server.lower()) catch { _ => fail Oops { why: "the server's name is not valid" } }
+    let addrs = std.sys.Dns.resolve(i.server) catch { _ => fail Oops { why: "the server's name was not found" } }
+    let roots = tls.TrustStore.system() catch { _ => fail Oops { why: "no trusted certificates on this machine" } }
+    for a in addrs {
+        let .Some(http.Ip.V4 { addr }) = http.parse_ip(a) else { continue }
+        let wait: Option<std.os.Timespec> = .Some(std.os.Timespec { sec: 8, nsec: 0 })
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), i.port.to_u16()), wait) catch { _ => continue }
+        std.sys.Net.set_nonblocking(fd, true) catch { _ => { std.sys.Net.close(move fd) ?? (); fail Oops { why: "no connection" } } }
+        let rnd = std.sys.Random.bytes(32) catch { _ => { std.sys.Net.close(move fd) ?? (); fail Oops { why: "the system gave no random numbers" } } }
+        let seed: [u8; 32] = tls.array32(rnd)
+        let want = tls.ClientConfig { server_name: name.clone(), roots: roots.clone() }
+        let hs = tls.io.Handshake.client(move want, move fd, seed, std.sys.Clock.wall(), ms_now(), 15_000) catch { _ => fail Oops { why: "no secure connection" } }
+        loop (h: tls.io.Handshake = move hs) {
+            let d = h.drive(ms_now()) catch { _ => fail Oops { why: "no secure connection: Transfusarr needs TLS 1.3 and a valid certificate" } }
+            match move d {
+                tls.io.Drive.Open { stream } => return move stream,
+                tls.io.Drive.Waiting { hs: again } => { nap(30); continue(move again) },
+            }
+        }
+    }
+    fail Oops { why: "no connection" }
+}
+
+/// Talks until something ends it; returns the reason, "" when asked to stop.
+priv fn converse(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, by_number: bool, i: Irc, mut good: bool) -> str
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } fails { Oops } {
+    let s = dial(i)?
+    let t = Talk { nick: i.nick.clone() }
+    let out = first_words(i)
+    let tx = ""
+    let rx = std.bytes.Bytes.new()
+    let line: Vec<u8> = []
+    let heard_ms = ms_now()
+    let pinged = false
+    let end = ""
+    let asked = ms_now()
+    let shown = "-"
+    while true {
+        if stopped(hub, name) { break }
+        rx.clear()
+        let (s2, got) = (move s).read(mut rx)
+        s = move s2
+        let idle = false
+        match got {
+            tls.io.Flow.Moved { n: _ } => { heard_ms = ms_now(); pinged = false },
+            tls.io.Flow.Blocked => { idle = true },
+            _ => { end = if t.problem.is_empty() { "the connection was lost" } else { t.problem.clone() }; break },
+        }
+        let now = now_s()
+        for c in rx.view_of() {
+            if c != '\n' { if line.len() < 8192 { line.push(c) }; continue }
+            let text = plain(line)
+            line.clear()
+            let .Some(l) = read_line(text) else { continue }
+            let .Some(news) = step_irc(i, mut t, l, now, mut out) else { continue }
+            let id = if by_number { number_in(news) } else { "" }
+            put_ann(hub, Ann { tracker: name.clone(), id: id, name: "", size: 0, free: false, at_ms: (std.sys.Clock.wall().ns / 1_000_000).to_u64() }, now)
+        }
+        if t.join_at > 0 && now >= t.join_at && !t.in_channel { ask_in(i, mut t, now, mut out) }
+        let quiet = ms_now() - heard_ms
+        if quiet > 330_000 { end = "the server stopped answering"; break }
+        if quiet > 240_000 && !pinged { pinged = true; out.push("PING :transfusarr") }
+        if !t.in_channel && ms_now() - asked > 180_000 && t.problem.is_empty() { t.problem = "no answer from ${i.channel}" }
+        for o in out { tx.push("$o\r\n") }
+        out.clear()
+        if !tx.is_empty() {
+            let b: [u8] = tx
+            let (s3, sent) = (move s).write(b)
+            s = move s3
+            match sent {
+                tls.io.Flow.Moved { n } => { tx = tx[n..tx.len()].clone() },
+                tls.io.Flow.Blocked => {},
+                _ => { end = "the connection was lost"; break },
+            }
+        } else if s.wants_write() { let _ = s.flush() }
+        let state = if t.in_channel { "listening" } else { "joining" }
+        if t.in_channel { good = true }
+        let mark = "$state ${t.problem}"
+        if mark != shown {
+            shown = mark
+            if t.in_channel { say("$name: listening in ${i.channel} on ${i.server}") } else if !t.problem.is_empty() { say("$name: IRC: ${t.problem}") }
+        }
+        with_irc(hub, name, state, t.problem, if t.in_channel { now } else { 0 })
+        if idle { nap(150) }
+    }
+    if end.is_empty() {
+        let bye: [u8] = "QUIT\r\n"
+        let (s4, _) = (move s).write(bye)
+        s = move s4
+    }
+    (move s).close()
+    end
+}
+
+/// One tracker's connection, made again whenever it breaks.
+priv fn stay(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, by_number: bool, i: Irc)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } {
+    let wait: u64 = 15
+    let last = ""
+    while !stopped(hub, name) {
+        with_irc(hub, name, "connecting", last, 0)
+        let good = false
+        let r: Result<str, Oops> = try converse(hub, name, by_number, i, mut good)
+        let why = match r { .Ok(x) => x.clone(), .Err(e) => e.why.clone() }
+        if stopped(hub, name) { break }
+        if why != last { say("$name: IRC: $why"); last = why.clone() }
+        // Servers ban clients that come back too often.
+        wait = if good { 15 } else { std.num.min<u64>(wait * 2, 600) }
+        with_irc(hub, name, "reconnecting", why, 0)
+        let until = now_s() + wait
+        while now_s() < until && !stopped(hub, name) { nap(500) }
+    }
+    std.sync.Shared.with_mutex(hub, { mut l => l.irc.retain({ x => x.name != name }) })
+}
+
+/// A new task picks up the next connection nobody has taken yet.
+priv fn take_one(hub: std.sync.Shared<std.sync.Mutex<Live>>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } {
+    let mine: Option<IrcNow> = std.sync.Shared.with_mutex(hub, { mut l =>
+        let got: Option<IrcNow> = .None
+        for i in 0..l.irc.len() { if got is .None && !l.irc[i].taken { l.irc[i].taken = true; got = .Some(l.irc[i].clone()) } }
+        got
+    })
+    if mine is .Some(x) { stay(hub, x.name, x.by_number, x.irc) }
+}
+
+/// Starts a connection for every tracker that wants one, and ends those whose settings changed.
+pub fn irc_forever(hub: std.sync.Shared<std.sync.Mutex<Live>>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, tls.Tls } {
+    scope {
+        // One small entry for every connection ever started; only a change of settings starts another.
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while !std.tasks.scope_cancelled() {
+            let cfg = load_config() catch { _ => { nap(2000); continue } }
+            let wanted: Vec<IrcNow> = []
+            for t in cfg.trackers {
+                if !t.enabled || !t.irc.enabled || bad_irc(t.irc) is .Some(_) { continue }
+                wanted.push(IrcNow { name: t.name.clone(), key: "${t.name} ${t.kind} ${std.json.encode(t.irc)}", by_number: t.kind == "unit3d", irc: t.irc.clone() })
+            }
+            let fresh: u64 = std.sync.Shared.with_mutex(hub, { mut l =>
+                for i in 0..l.irc.len() {
+                    let keep = false
+                    for w in wanted { if w.key == l.irc[i].key { keep = true } }
+                    if !keep { l.irc[i].stop = true }
+                }
+                let n: u64 = 0
+                for w in wanted {
+                    let have = false
+                    for x in l.irc { if x.name == w.name { have = true } }
+                    if !have { l.irc.push(w.clone()); n += 1 }
+                }
+                n
+            })
+            for _ in 0..fresh { tasks.push_linear(fork { take_one(hub) }) }
+            nap(1000)
+        }
+        Vec.drain_with(move tasks) { move t => (move t).join_ok() }
+    }
+}

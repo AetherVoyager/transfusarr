@@ -1,0 +1,216 @@
+/// The IRC side of announces: what to say to a server and what its lines mean. No network here.
+namespace transfusarr
+
+/// How to hear one tracker's announces on IRC. Always over TLS, because the login passes through it.
+@derive(std.Json)
+pub struct Irc {
+    pub enabled: bool = false
+    pub server: str = ""
+    pub port: u64 = 6697
+    pub channel: str = ""
+    /// Only lines from these nicks count, separated by commas.
+    pub from: str = ""
+    pub nick: str = ""
+    /// NickServ account; empty means the nick.
+    pub account: str = ""
+    pub pass: str = ""
+    /// Some channels need an invitation first: "Bot words to send".
+    pub invite: str = ""
+}
+
+pub struct Line {
+    pub from: str
+    pub cmd: str
+    pub args: Vec<str>
+}
+
+/// One connection's conversation.
+pub struct Talk {
+    pub nick: str
+    pub in_channel: bool = false
+    pub authed: bool = false
+    pub tries: u64 = 0
+    /// When to try the channel next, in seconds; 0 = not waiting.
+    pub join_at: u64 = 0
+    pub problem: str = ""
+}
+
+/// Nothing sent to a server may contain a line break, or it could carry a second command.
+priv fn is_plain(s: str, spaces: bool) -> bool {
+    let b: [u8] = s
+    for c in b { if c < ' ' || c == 127 || (c == ' ' && !spaces) { return false } }
+    s.len() <= 200
+}
+
+pub fn bad_irc(i: Irc) -> Option<str> {
+    if i.server.is_empty() || i.channel.is_empty() || i.from.is_empty() || i.nick.is_empty() { return .Some("IRC needs a server, a channel, an announcer and your nick") }
+    if i.server.contains("/") || i.server.contains(":") || !is_plain(i.server, false) { return .Some("the IRC server is only a name, such as irc.example.org") }
+    if i.port == 0 || i.port > 65_535 { return .Some("not an IRC port") }
+    if !i.channel.starts_with("#") || i.channel.contains(",") || !is_plain(i.channel, false) { return .Some("the IRC channel must start with # and have no spaces") }
+    if !is_plain(i.nick, false) || i.nick.starts_with(":") || i.nick.starts_with("#") { return .Some("the IRC nick may not contain spaces") }
+    if !is_plain(i.account, false) || !is_plain(i.pass, false) { return .Some("the IRC account and password may not contain spaces") }
+    if !is_plain(i.from, true) || !is_plain(i.invite, true) { return .Some("the IRC announcer or invite text has invalid characters") }
+    if !i.invite.is_empty() && !i.invite.contains(" ") { return .Some("the invite text starts with the bot's nick, then what to send it") }
+    .None
+}
+
+pub fn read_line(text: str) -> Option<Line> {
+    let rest = text.trim().clone()
+    if rest.starts_with("@") {
+        let at = rest.find(" ") catch { _ => return .None }
+        rest = rest[at..rest.len()].trim().clone()
+    }
+    let from = ""
+    if rest.starts_with(":") {
+        let at = rest.find(" ") catch { _ => return .None }
+        let bang = rest.find("!") catch { _ => at }
+        from = rest[1..std.num.min<u64>(bang, at)].clone()
+        rest = rest[at..rest.len()].trim().clone()
+    }
+    let args: Vec<str> = []
+    while !rest.is_empty() {
+        if rest.starts_with(":") && !args.is_empty() { args.push(rest[1..rest.len()].clone()); break }
+        let at = rest.find(" ") catch { _ => rest.len() }
+        args.push(rest[0..at].clone())
+        rest = if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" }
+        while rest.starts_with(" ") { rest = rest[1..rest.len()].clone() }
+    }
+    if args.is_empty() { return .None }
+    let cmd = args[0].clone()
+    let more: Vec<str> = []
+    for i in 1..args.len() { more.push(args[i].clone()) }
+    .Some(Line { from: from, cmd: cmd, args: more })
+}
+
+/// Readable ASCII without colours and other formatting. Everything we look for is ASCII.
+pub fn plain(raw: [u8]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len {
+        let c = raw[i]
+        i += 1
+        if c == 3 {
+            // Colour: up to two digits, then maybe a comma and two more.
+            let n: u64 = 0
+            while n < 2 && i < raw.len && raw[i] >= '0' && raw[i] <= '9' { i += 1; n += 1 }
+            if n > 0 && i + 1 < raw.len && raw[i] == ',' && raw[i + 1] >= '0' && raw[i + 1] <= '9' {
+                i += 2
+                if i < raw.len && raw[i] >= '0' && raw[i] <= '9' { i += 1 }
+            }
+            continue
+        }
+        if c < ' ' || c == 127 { continue }
+        if c > 127 { out.push("?"); continue }
+        out.push(std.text.from_utf8_slice(raw[i - 1..i]) ?? "?")
+    }
+    out
+}
+
+priv fn digits_at(s: str, from: u64) -> str {
+    let b: [u8] = s
+    let to = from
+    while to < b.len && b[to] >= '0' && b[to] <= '9' { to += 1 }
+    let d: str = s[from..to].clone()
+    if is_number(d) { d } else { "" }
+}
+
+/// The release's number on the tracker, or "" when the line has none we understand.
+/// It is only a hint: name, size and price always come from the tracker itself.
+pub fn number_in(line: str) -> str {
+    for mark in ["/torrents/download/", "/torrent/download/", "/torrents/", "/torrent/", "TORRENT ID: "] {
+        let at = line.find(mark) catch { _ => continue }
+        let d = digits_at(line, at + mark.len())
+        if !d.is_empty() { return d }
+    }
+    // UNIT3D's own short form: 0:2:0:0:NUMBER:size:time:..|type|..
+    let p = line.split("|")[0].split(":")
+    if p.len() >= 7 {
+        for x in p { if !is_number(x.trim()) { return "" } }
+        return p[4].clone()
+    }
+    ""
+}
+
+priv fn same_name(a: str, b: str) -> bool { a.lower() == b.lower() }
+
+pub fn is_announcer(i: Irc, nick: str) -> bool {
+    for n in i.from.split(",") { if !n.trim().is_empty() && same_name(n.trim(), nick) { return true } }
+    false
+}
+
+pub fn first_words(i: Irc) -> Vec<str> {
+    let out: Vec<str> = []
+    if !i.pass.is_empty() { out.push("CAP REQ :sasl") }
+    out.push("NICK ${i.nick}")
+    out.push("USER transfusarr 0 * :transfusarr")
+    out
+}
+
+priv fn account_of(i: Irc) -> str { if i.account.is_empty() { i.nick.clone() } else { i.account.clone() } }
+
+/// Asks for the invitation, if one is needed, then for the channel.
+pub fn ask_in(i: Irc, mut t: Talk, now: u64, mut out: Vec<str>) {
+    if !i.invite.is_empty() {
+        let at = i.invite.find(" ") catch { _ => 0 }
+        if at > 0 { out.push("PRIVMSG ${i.invite[0..at]} :${i.invite[at + 1..i.invite.len()].trim()}") }
+    }
+    out.push("JOIN ${i.channel}")
+    // Asked again later, should the server refuse or not answer.
+    t.join_at = now + 60
+}
+
+/// Handles one line. Answers go to `out`; an announce is returned as text.
+pub fn step_irc(i: Irc, mut t: Talk, l: Line, now: u64, mut out: Vec<str>) -> Option<str> {
+    let n = l.args.len()
+    let last = if n == 0 { "" } else { l.args[n - 1].clone() }
+    match l.cmd {
+        "PING" => out.push("PONG :$last"),
+        "CAP" => if n >= 2 && l.args[1] == "ACK" { out.push("AUTHENTICATE PLAIN") } else if n >= 2 && l.args[1] == "NAK" { out.push("CAP END") },
+        "AUTHENTICATE" => if last == "+" {
+            let who = account_of(i)
+            let words: str = "$who\u{0}$who\u{0}${i.pass}"
+            let b: [u8] = words
+            out.push("AUTHENTICATE ${std.enc.base64_str(b, .Standard)}")
+        },
+        "903" => { t.authed = true; out.push("CAP END") },
+        // Refused here, NickServ may still take the login.
+        "902" | "904" | "905" | "906" | "908" => out.push("CAP END"),
+        "432" => { t.problem = "the server does not accept this nick" },
+        "433" => {
+            t.tries += 1
+            if t.tries > 4 { t.problem = "the nick is already in use" } else { t.nick = "${t.nick}_"; out.push("NICK ${t.nick}") }
+        },
+        "001" => {
+            if n > 0 { t.nick = l.args[0].clone() }
+            t.problem = ""
+            if i.pass.is_empty() || t.authed { ask_in(i, mut t, now, mut out) } else {
+                out.push("PRIVMSG NickServ :IDENTIFY ${account_of(i)} ${i.pass}")
+                // Channels often let in only who is signed in, so give it a moment.
+                t.join_at = now + 5
+            }
+        },
+        "900" => { if !t.authed && t.join_at > 0 && !t.in_channel { t.authed = true; ask_in(i, mut t, now, mut out) } },
+        "INVITE" => if n >= 2 && same_name(last, i.channel) && !t.in_channel { out.push("JOIN ${i.channel}") },
+        "JOIN" => if n >= 1 && same_name(l.from, t.nick) && same_name(l.args[0], i.channel) { t.in_channel = true; t.join_at = 0; t.problem = "" },
+        "403" | "405" | "437" | "471" | "473" | "474" | "475" | "477" | "489" => if !t.in_channel && l.args.contains(i.channel) {
+            t.problem = "${i.channel}: $last"
+            t.join_at = now + 60
+        },
+        "KICK" => if n >= 2 && same_name(l.args[0], i.channel) && same_name(l.args[1], t.nick) {
+            t.in_channel = false
+            t.problem = "removed from ${i.channel}"
+            t.join_at = now + 60
+        },
+        "NICK" => if n >= 1 && same_name(l.from, t.nick) { t.nick = l.args[0].clone() },
+        "ERROR" => { t.problem = "the server closed the connection" },
+        "PRIVMSG" | "NOTICE" => if n >= 2 {
+            if same_name(l.args[0], i.channel) && is_announcer(i, l.from) { return .Some(move last) }
+            if same_name(l.from, "NickServ") && !t.in_channel {
+                let say = last.lower()
+                if say.contains("incorrect") || say.contains("invalid") || say.contains("isn't registered") || say.contains("not registered") || say.contains("failed") { t.problem = "NickServ refused the login" }
+            }
+        },
+        _ => {},
+    }
+    .None
+}

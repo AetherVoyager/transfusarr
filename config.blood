@@ -49,6 +49,7 @@ pub struct Tracker {
     /// When a torrent may go: "days" (only the days count), "either" (ratio or days), "both".
     /// UNIT3D sites warn below the required days whatever the ratio, so "days" is the default.
     pub rule: str = "days"
+    pub irc: Irc = Irc {}
 }
 
 /// The Matrix room where a tracker announces new releases.

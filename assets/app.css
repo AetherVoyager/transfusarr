@@ -41,7 +41,7 @@ footer{margin:4rem 0 2rem;color:var(--dim);font-size:.87rem}
 .figure{font:400 clamp(3rem,9vw,5.6rem)/1 Anton,Impact,sans-serif;font-variant-numeric:tabular-nums;margin:0}
 .lead{font-size:1.05rem;margin:.6rem 0 1.5rem}
 .facts{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1.4rem;margin:0}
-.facts dt{color:var(--dim)}.facts dd{margin:0;overflow-wrap:anywhere}
+.facts dt{color:var(--dim)}.facts dd{grid-column:2;margin:0;overflow-wrap:anywhere}
 .counts{display:flex;flex-wrap:wrap;gap:.3rem 1.8rem;margin:1.3rem 0 0;padding:0;list-style:none}
 .counts b{font-weight:400;font-variant-numeric:tabular-nums;color:var(--text)}
 .counts a{color:var(--dim);text-decoration-color:var(--line)}.counts a:hover{color:var(--text)}
@@ -84,6 +84,8 @@ button.quiet,.btn.quiet{background:#262322;color:var(--text)}button.quiet:hover,
 button.small,.btn.small{padding:.35rem .7rem;font-size:.88rem}
 button.on{background:#3a3533;color:var(--ok)}
 @supports selector(:has(a)){.add .custom{display:none}.add:has(option:is([value=other],[value=torznab]):checked) .custom{display:grid;animation:arrive .4s var(--out)}}
+summary{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:baseline;cursor:pointer}summary h2{margin:0}summary::before{content:"+";color:var(--red-text);width:1ch}[open]>summary::before{content:"-"}
+summary::-webkit-details-marker{display:none}
 .row{display:flex;flex-wrap:wrap;gap:.8rem 1.2rem;align-items:center}
 .note{display:flex;gap:.7rem;padding:.85rem 1.1rem;background:var(--raise);margin-bottom:1.3rem;overflow-wrap:anywhere}
 .note svg.i{margin-top:.25rem}.note p{margin:0}
@@ -111,7 +113,7 @@ pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:an
   nav a{flex-direction:column;gap:.2rem;font-size:.68rem;min-height:3rem;justify-content:center}
   .pulse{grid-template-columns:5.5rem 1fr;gap:1.3rem;align-items:start;margin:1.6rem 0 2.2rem}
   .facts,.counts{grid-column:1/-1}
-  .facts{grid-template-columns:1fr;gap:0}.facts dd{margin-bottom:.6rem}
+  .facts{grid-template-columns:1fr;gap:0}.facts dd{grid-column:1;margin-bottom:.6rem}
   .rows>li{grid-template-columns:minmax(0,1fr)}.rows .side{justify-content:flex-start}
 }
 @media(prefers-reduced-motion:reduce){*,::before,::after,::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important;transition:none!important}}

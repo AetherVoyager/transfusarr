@@ -1,4 +1,4 @@
-/// What the three threads share: the engine, the announce listener and the web page.
+/// What the threads share: the engine, the announce listeners and the web page.
 namespace transfusarr
 
 pub const CONFIG: str = "config.json"
@@ -30,6 +30,7 @@ pub struct Live {
     pub link: str = ""
     pub heard: u64 = 0
     pub heard_count: u64 = 0
+    pub irc: Vec<IrcNow> = []
     pub want_signin: bool = false
     pub want_signout: bool = false
     pub at: u64 = 0
@@ -54,6 +55,7 @@ pub fn check_config(c: Config) -> Option<str> {
         for x in b { if !((x >= 'a' && x <= 'z') || (x >= '0' && x <= '9') || x == '-') { return .Some("tracker name ${t.name}: use a-z, 0-9 and - only") } }
         if names.contains(t.name) { return .Some("tracker ${t.name} is listed twice") }
         names.push(t.name.clone())
+        if t.irc.enabled { if bad_irc(t.irc) is .Some(why) { return .Some("${t.name}: $why") } }
         if !t.enabled { continue }
         if bad_address(t) is .Some(why) { return .Some("${t.name}: $why") }
         if t.token.is_empty() { return .Some("${t.name}: the API key is empty") }

@@ -94,3 +94,45 @@ pub fn known_room(name: str) -> Option<Matrix> {
     if name != "blutopia" { return .None }
     .Some(Matrix { homeserver: "https://matrix.watchtower.pm", room: "#blu-announce:matrix.watchtower.pm", sender: "@blubot:matrix.watchtower.pm", label: "Blutopia", tracker: "blutopia" })
 }
+
+/// Where a tracker announces on IRC: name, server (and port, if not 6697), channel, announcer.
+/// Left out: servers that only offer unencrypted or TLS 1.2 connections, which we cannot use.
+pub fn known_irc(name: str) -> Option<Irc> {
+    let rows: Vec<(str, str, str, str)> = [
+        ("aither", "irc.aither.cc", "#Feed", "BOT"),
+        ("animecove", "irc.animecove.moe", "#announce", "ACAnnounce"),
+        ("animeworld", "irc.rizon.net", "#animeworld", "ryuko"),
+        ("concertos", "concertos.live", "#general", "COCANNOUNCE"),
+        ("danishbits", "irc.danishbits.me", "#announce", "DanishBits"),
+        ("darkpeers", "irc.darkpeers.org", "#announce", "DP"),
+        ("dreadvault", "irc.dreadvault.org", "#announce", "DreadAnnounce"),
+        ("hhd", "irc.homiehelpdesk.net", "#announce", "BBot, HHDBot"),
+        ("infinityhd", "irc.infinityhd.net", "#announce", "cosmo"),
+        ("itatorrents", "irc.itatorrents.xyz", "#Announce", "ITTBot"),
+        ("lst", "irc.lst.gg", "#announce", "LSTANNOUNCE"),
+        ("luminarr", "irc.luminarr.me", "#announce", "Announce"),
+        ("midnightscene", "irc.midnightscene.cc", "#announce", "midnight-announce"),
+        ("oldtoonsworld", "irc.oldtoons.world", "#oldtoons-announce", "OTW-Announce"),
+        ("onlyencodes", "irc.onlyencodes.cc", "#announce", "OEBot"),
+        ("rastastugan", "irc.rizon.net", "#rastastugan", "BotAnna"),
+        ("reelflix", "irc.reelflix.cc", "#announce", "WALL-E"),
+        ("retromoviesclub", "irc.retro-movies.club", "#retro-movies-announce", "RMCAnnounce"),
+        ("rockethd", "irc.rocket-hd.cc", "#announce", "GLaDOS"),
+        ("samaritano", "irc.samaritano.cc", "#samaritano", "Overlord"),
+        ("seedpool", "irc.seedpool.org", "#announce", "SeedServ"),
+        ("shareisland", "irc.shareisland.org", "#announce", "ShareBot"),
+        ("skipthecommercials", "irc.skipthecommercials.xyz", "#announce", "STC"),
+        ("theoldschool", "irc.theoldschool.cc:1337", "#Announce", "_TOS_"),
+        ("uploadcx", "irc.upload.cx", "#announce", "ULCX"),
+        ("vietmediaf", "irc.libera.chat", "#vietmediaf", "VietMediaF"),
+        ("yuscene", "irc.yu-scene.net", "#announce", "YUSceneAnnounce"),
+        ("zenith", "irc.znth.cx", "#announce", "Zenith"),
+    ]
+    for r in rows {
+        if r.0 != name { continue }
+        let at = r.1.split(":")
+        let port: u64 = if at.len() > 1 { std.num.parse_u64(at[1]) ?? 6697 } else { 6697 }
+        return .Some(Irc { server: at[0].clone(), port: port, channel: r.2.clone(), from: r.3.clone() })
+    }
+    .None
+}
