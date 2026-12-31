@@ -1,0 +1,96 @@
+/// Trackers known to run UNIT3D: short name, title, address, required seeding days (0 = look it up).
+/// Days are rounded up. A site can change its rules: the page asks the user to check them.
+namespace transfusarr
+
+pub struct Known {
+    pub name: str
+    pub title: str
+    pub url: str
+    pub days: u64
+}
+
+pub fn known() -> Vec<Known> {
+    let rows: Vec<(str, str, str, u64)> = [
+        ("3dvault", "3D Vault", "https://3dvault.org", 2),
+        ("aither", "Aither", "https://aither.cc", 5),
+        ("animecove", "AnimeCove", "https://animecove.moe", 3),
+        ("animeworld", "AnimeWorld", "https://animeworld.cx", 7),
+        ("arabicsource", "ArabicSource", "https://arabicsource.net", 0),
+        ("asiancinema", "AsianCinema", "https://eiga.moi", 7),
+        ("blutopia", "Blutopia", "https://blutopia.cc", 7),
+        ("bookvault", "BookVault", "https://bookvault.cc", 3),
+        ("capybarabr", "CapybaraBR", "https://capybarabr.com", 7),
+        ("cinematik", "Cinematik", "https://cinematik.net", 3),
+        ("concertos", "Concertos", "https://concertos.live", 7),
+        ("danishbits", "DanishBits", "https://danishbits.me", 7),
+        ("darkpeers", "Darkpeers", "https://darkpeers.org", 6),
+        ("datascene", "DataScene", "https://datascene.xyz", 2),
+        ("desitorrents", "DesiTorrents", "https://torrent.desi", 7),
+        ("dreadvault", "DreadVault", "https://dreadvault.org", 5),
+        ("emuwarez", "eMuwarez", "https://emu-warez.com", 3),
+        ("funzone", "funZone", "https://myfunzone.org", 3),
+        ("g3minitr4ck3r", "G3MINI TR4CK3R", "https://gemini-tracker.org", 2),
+        ("generationfree", "Generation-Free", "https://generation-free.org", 3),
+        ("hdolimpo", "HD-Olimpo", "https://hd-olimpo.club", 4),
+        ("hdtorrentsit", "HDTorrents.it", "https://hdtorrents.eu", 0),
+        ("hdzero", "HDZero", "https://hdzero.org", 5),
+        ("hellenic-hd", "HELLENIC-HD", "https://hellenic-hd.cc", 14),
+        ("hhd", "HHD", "https://homiehelpdesk.net", 7),
+        ("infinityhd", "InfinityHD", "https://infinityhd.net", 5),
+        ("itatorrents", "ItaTorrents", "https://itatorrents.xyz", 7),
+        ("jptv4us", "JPTV4us", "https://jptv4.us", 7),
+        ("lastdigitalunderground", "Last Digital Underground", "https://theldu.to", 7),
+        ("lat-team", "Lat-Team", "https://lat-team.com", 7),
+        ("lesaloon", "LeSaloon", "https://lsv3.net", 2),
+        ("locadora", "Locadora", "https://locadora.cc", 3),
+        ("lst", "LST", "https://lst.gg", 3),
+        ("luminarr", "Luminarr", "https://luminarr.me", 3),
+        ("malayabits", "Malayabits", "https://malayabits.cc", 1),
+        ("midnightscene", "MidnightScene", "https://midnightscene.cc", 2),
+        ("milnueve", "Milnueve", "https://tracker.milnueve.cc", 14),
+        ("nirvana", "Nirvana", "https://nirvana.li", 7),
+        ("nobs", "NOBS", "https://nobs.rawsmoke.net", 4),
+        ("nordicquality", "NordicQuality", "https://nordicq.org", 3),
+        ("oldtoonsworld", "OldToonsWorld", "https://oldtoons.world", 2),
+        ("onlyencodes", "OnlyEncodes+", "https://onlyencodes.cc", 2),
+        ("parabellumhd", "ParabellumHD", "https://parabellumhd.cx", 7),
+        ("podzemlje", "Podzemlje", "https://podzemlje.net", 3),
+        ("polishtorrent", "Polish Torrent", "https://polishtorrent.top", 10),
+        ("portugas", "Portugas", "https://portugas.org", 7),
+        ("racing4everyone", "Racing4Everyone", "https://racing4everyone.eu", 7),
+        ("rastastugan", "Rastastugan", "https://rastastugan.org", 2),
+        ("reelflix", "ReelFLiX", "https://reelflix.cc", 0),
+        ("retromoviesclub", "RetroMoviesClub", "https://retro-movies.club", 2),
+        ("rockethd", "RocketHD", "https://rocket-hd.cc", 7),
+        ("samaritano", "SAMARITANO", "https://samaritano.cc", 7),
+        ("sapibr", "SAPIbr", "https://sapibr.com", 5),
+        ("seedcore", "SeedCore", "https://seedcore.net", 3),
+        ("seedpool", "seedpool", "https://seedpool.org", 10),
+        ("shadow", "Shadow", "https://shadow-hd.org", 3),
+        ("shareisland", "Shareisland", "https://shareisland.org", 6),
+        ("skipthecommercials", "SkipTheCommercials", "https://skipthecommercials.xyz", 4),
+        ("teamflix", "TeamFlix", "https://tracker.teamflix.cc", 5),
+        ("theoldschool", "The Old School", "https://theoldschool.cc", 2),
+        ("thorhub", "Thor HUB", "https://thorhub.eu", 7),
+        ("torrenteros", "Torrenteros", "https://torrenteros.org", 3),
+        ("turkseed", "TurkSeed", "https://turkseed.com", 2),
+        ("uploadcx", "upload.cx", "https://upload.cx", 2),
+        ("upscalevault", "Upscale Vault", "https://upscalevault.com", 14),
+        ("utopia", "UTOPIA", "https://utp.to", 3),
+        ("vietmediaf", "VietMediaF", "https://tracker.vietmediaf.store", 7),
+        ("yuscene", "YUSCENE", "https://yu-scene.net", 5),
+        ("zenith", "Zenith", "https://znth.cx", 3),
+    ]
+    let out: Vec<Known> = []
+    for r in rows { out.push(Known { name: r.0.clone(), title: r.1.clone(), url: r.2.clone(), days: r.3 }) }
+    out
+}
+
+/// Trackers whose list was read with a real account.
+pub fn is_checked(name: str) -> bool { name == "blutopia" }
+
+/// The announce room, for trackers that have one on Matrix.
+pub fn known_room(name: str) -> Option<Matrix> {
+    if name != "blutopia" { return .None }
+    .Some(Matrix { homeserver: "https://matrix.watchtower.pm", room: "#blu-announce:matrix.watchtower.pm", sender: "@blubot:matrix.watchtower.pm", label: "Blutopia", tracker: "blutopia" })
+}

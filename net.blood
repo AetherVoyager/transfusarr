@@ -56,17 +56,31 @@ pub fn parse_one(text: str) -> Item fails { Oops } {
 }
 
 priv fn ask(t: Tracker, path: str) -> str needs { http.Client } fails { Oops } {
-    if t.token.is_empty() { fail Oops { why: "the API token is not set" } }
+    if t.token.is_empty() { fail Oops { why: "the API key is not set" } }
     let req = http.ClientRequest.get("${t.url}$path").with_timeout(secs(20))
         .with_header("Accept", "application/json") catch { _ => fail Oops { why: "bad request" } }
-    let authed = (move req).with_bearer(t.token) catch { _ => fail Oops { why: "tracker token has invalid characters" } }
+    let authed = (move req).with_bearer(t.token) catch { _ => fail Oops { why: "the API key has invalid characters" } }
     let r = send("tracker", move authed)?
     if r.status != 200 { fail Oops { why: "tracker answered ${r.status}" } }
     body_text("tracker", r)?
 }
 
-/// One release by number. Unlike the list, UNIT3D does not cache this.
+priv fn feed(t: Tracker) -> Vec<Item> needs { http.Client } fails { Oops } {
+    if t.token.is_empty() { fail Oops { why: "the API key is not set" } }
+    let q = "${t.url}?t=search&extended=1&limit=50&apikey="
+    std.url.encode_component(mut q, t.token)
+    let r = send("feed", http.ClientRequest.get(q).with_timeout(secs(45)))?
+    if r.status == 401 || r.status == 403 { fail Oops { why: "the feed refused the API key" } }
+    if r.status != 200 { fail Oops { why: "the feed answered ${r.status}" } }
+    parse_feed(body_text("feed", r)?)?
+}
+
+/// One release by number. Unlike the list, UNIT3D does not cache this. A feed can only be searched for it.
 pub fn release(t: Tracker, id: str) -> Item needs { http.Client } fails { Oops } {
+    if t.kind == "torznab" {
+        for i in feed(t)? { if i.id == id { return i.clone() } }
+        fail Oops { why: "that release is no longer in the feed" }
+    }
     parse_one(ask(t, "/api/torrents/$id")?)?
 }
 
@@ -78,11 +92,13 @@ pub fn parse_page(text: str) -> Vec<Item> fails { Oops } {
 }
 
 pub fn latest(t: Tracker) -> Vec<Item> needs { http.Client } fails { Oops } {
+    if t.kind == "torznab" { return feed(t)? }
     parse_page(ask(t, "/api/torrents/filter?perPage=25&sortField=created_at&sortDirection=desc")?)?
 }
 
 /// The .torrent file. Redirects are not followed, so the key only ever goes to the tracker.
 pub fn torrent_file(i: Item) -> Vec<u8> needs { http.Client } fails { Oops } {
+    if i.link.starts_with("magnet:") { fail Oops { why: "only a magnet link is offered" } }
     let r = send("torrent file", http.ClientRequest.get(i.link))?
     if r.status != 200 { fail Oops { why: "torrent file: answered ${r.status}" } }
     let b = r.bytes()

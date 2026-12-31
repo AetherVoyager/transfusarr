@@ -8,4 +8,6 @@
 
 **Open Mono** and **Anton**, SIL Open Font License 1.1: see `assets/OpenMono-OFL.txt` and `assets/anton-OFL.txt`.
 
+**Tracker list**: addresses and seeding days were looked up in the public indexer definitions of [Prowlarr](https://github.com/Prowlarr/Indexers). No files were copied.
+
 **OpenSSL**, Apache License 2.0, linked for HTTPS and password hashing.

@@ -3,7 +3,7 @@
 
 # Transfusarr
 
-Grabs new releases from your UNIT3D tracker within seconds, seeds them for as long as the site asks, then makes room for the next one.
+Grabs new releases from your trackers, seeds them for as long as the site asks, then makes room for the next one.
 
 Named after what seeding is: taking some in and giving it back.
 
@@ -17,7 +17,7 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 
 ## What it does
 
-- **Grabs fast.** It listens to a tracker's announce room on Matrix and checks the tracker's list as a backup.
+- **Grabs fast.** Where a tracker announces on Matrix, it grabs within seconds. Everywhere else it checks the tracker's list every few minutes.
 - **Protects your account.** A torrent goes only after the site's required seeding days, plus a safety margin you choose.
 - **Stays within your plan.** Near your 30-day upload limit it stops grabbing and slows its own uploads. Slow torrents still count as seeding.
 - **Watches the disk.** It never takes a release that would not fit.
@@ -25,7 +25,19 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.
 - **Is small.** One program without a database, using about 11 MB of memory in our tests.
 
-It works with one torrent client, qBittorrent, and with trackers that run [UNIT3D](https://github.com/HDInnovations/UNIT3D). Check that your tracker allows automation before you use it.
+It works with one torrent client, qBittorrent. Check that your tracker allows automation before you use it.
+
+### Trackers
+
+| Your tracker | How to add it |
+|---|---|
+| One of 69 built-in trackers | Pick it from the list and paste your API key |
+| Another site that runs [UNIT3D](https://github.com/HDInnovations/UNIT3D) | Enter its address, your API key and the required seeding days |
+| Anything else | Through [Prowlarr](https://prowlarr.com) or [Jackett](https://github.com/Jackett/Jackett): enter the tracker's Torznab feed and their API key |
+
+Only a tracker marked "Tried with a real account" was tested for real, and only its connection. Always compare the seeding days with the site's own rules. A feed that states the required seeding time of a release is believed when it asks for more than your filter: that release is skipped.
+
+Instant announces work on Matrix only for now. IRC is planned.
 
 | Filters | Releases |
 |---|---|
@@ -60,8 +72,8 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 ## Set up
 
 1. **Settings, qBittorrent:** address, user and password of its Web UI.
-2. **Settings, Trackers:** add your tracker and its API token.
-3. **Filters:** what to grab, and the site's required seeding days. A tracker cannot be switched on without them.
+2. **Settings, Trackers:** pick your tracker and paste its API key. It is tested, then added.
+3. **Filters:** what to grab. Check that the required seeding days match the site's rules.
 4. **Settings, Announces** (optional): connect Matrix. You approve it in your own browser.
 5. Watch the Releases page for a day, then switch on **Grab** and **Remove** under Settings.
 

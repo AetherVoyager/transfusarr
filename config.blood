@@ -27,6 +27,8 @@ pub struct Limits {
 pub struct Tracker {
     pub name: str
     pub url: str
+    /// "unit3d": the site's own API. "torznab": a feed from Prowlarr or Jackett.
+    pub kind: str = "unit3d"
     pub token: str = ""
     pub enabled: bool = false
     pub poll_s: u64 = 60

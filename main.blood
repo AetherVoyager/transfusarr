@@ -144,7 +144,7 @@ priv fn hear(c: Config, a: Ann, mut s: State, u: Option<Usage>, held: Vec<Held>,
         let .Some(at) = seen_at(s, t.name) else { return }
         if s.seen[at].ids.contains(a.id) { return }
         // Clear misses are settled here, without bothering the tracker.
-        let hint = Item { id: a.id.clone(), name: a.name.clone(), size: a.size, free: a.free, link: "${t.url}/" }
+        let hint = Item { id: a.id.clone(), name: a.name.clone(), size: a.size, free: a.free, link: "${home(t)}/" }
         let i = if a.size > 0 && wants(t, hint, 0) is .No { hint.clone() } else { release(t, a.id)? }
         if i.id != a.id { fail Oops { why: "${t.name}: tracker returned another release" } }
         consider(c, t, mut s, at, u, held, sid, i, "announce")?
@@ -234,7 +234,7 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, u: Option<Usage>, held: Vec<Held
             let t = find_tracker(c, tracker)?
             for g in s.grabs { if g.live && g.tracker == t.name && g.id == id { fail Oops { why: "already grabbed" } } }
             let i = release(t, id)?
-            if i.id != id || !i.link.starts_with("${t.url}/") { fail Oops { why: "the tracker returned another release" } }
+            if i.id != id || !i.link.starts_with("${home(t)}/") { fail Oops { why: "the tracker returned another release" } }
             let now = now_s()
             if has_room(u, c.limits, pending(s, held, now), i.size, now) is .No { why } { fail Oops { why: why } }
             add(c.qbit, sid, torrent_file(i)?, t.name)?
@@ -256,15 +256,27 @@ priv fn show_result(hub: std.sync.Shared<std.sync.Mutex<Live>>, text: str) needs
 priv fn try_out(cmd: Cmd, mut refused: str) -> str needs { http.Client, std.sys.Fs } {
     match cmd {
         .TestTracker { name, form } => {
+            let adds = name.is_empty()
+            let more = ""
+            let what = if adds { "The new tracker" } else { name.clone() }
             let r: Result<u64, Oops> = try {
                 let c = load_config()?
-                let _ = apply(mut c, 13, name, form)?
+                let _ = apply(mut c, if adds { 14 } else { 13 }, name, form)?
+                if adds { what = c.trackers[c.trackers.len() - 1].name.clone() }
                 if check_config(c) is .Some(why) { fail Oops { why: why } }
-                let n = latest(find_tracker(c, name)?)?.len()
+                let items = latest(find_tracker(c, what)?)?
+                let n = items.len()
+                let last = c.trackers.len() - 1
+                // A feed may tell the required days itself: take the longest.
+                if adds && c.trackers[last].days == 0 {
+                    for i in items { if i.need_days > c.trackers[last].days { c.trackers[last].days = i.need_days } }
+                    c.trackers[last].enabled = c.trackers[last].days > 0
+                    more = if c.trackers[last].enabled { " Its feed asks for ${c.trackers[last].days} seeding days." } else { " Set its required seeding days under Filters to switch it on." }
+                }
                 save_config(c)?
                 n
             }
-            match r { .Ok(n) => "$name works: $n releases listed. Saved.", .Err(e) => "$name failed: ${e.why}. Nothing was saved." }
+            match r { .Ok(n) => "$what works: $n releases listed. Saved.$more", .Err(e) => "$what failed: ${e.why}. Nothing was saved." }
         },
         .TestClient { form } => {
             let r: Result<u64, Oops> = try {

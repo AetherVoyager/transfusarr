@@ -252,7 +252,7 @@ priv fn first_steps(c: Config) -> str {
     let on = false
     for t in c.trackers { if t.enabled { on = true } }
     if !c.qbit.pass.is_empty() && on { return "" }
-    "<section class='panel'><h2>Finish setting up</h2><ol>${step(!c.qbit.pass.is_empty(), "<a href='/settings?tab=client'>Connect qBittorrent</a>")}${step(!c.trackers.is_empty(), "<a href='/settings?tab=indexers'>Add your tracker</a>")}${step(on, "<a href='/filters'>Set its required seeding days</a>, then turn the tracker on")}</ol></section>"
+    "<section class='panel'><h2>Finish setting up</h2><ol>${step(!c.qbit.pass.is_empty(), "<a href='/settings?tab=client'>Connect qBittorrent</a>")}${step(!c.trackers.is_empty(), "<a href='/settings?tab=indexers'>Add your tracker</a>")}${step(on, "<a href='/filters'>Check its required seeding days</a>, and that the tracker is on")}</ol></section>"
 }
 
 priv fn input(label: str, name: str, kind: str, value: str, hint: str) -> str {
@@ -296,7 +296,7 @@ priv fn filter_form(t: Tracker) -> str {
     h.push(input("Name must contain", "must", "text", join_words(t.must), "Separate words with commas; all must match"))
     h.push(input("Name must not contain", "never", "text", join_words(t.never), "Separate words with commas; any one skips it"))
     h.push(check("Freeleech only", "freeleech_only", t.freeleech_only, "Skip releases that count against your download"))
-    h.push("</div></div><div class='panel'><h2>When to remove</h2><p class='dim'>Most UNIT3D sites warn you below the required days, whatever your ratio.</p><div class='fields'>")
+    h.push("</div></div><div class='panel'><h2>When to remove</h2><p class='dim'>Most sites warn you below the required days, whatever your ratio.</p><div class='fields'>")
     h.push(input("Required seeding days", "days", "number", "${t.days}", "From the site's hit-and-run rule"))
     h.push(input("Extra hours", "extra_h", "number", "${t.extra_h}", "Safety margin: the site's own count can run behind"))
     h.push(input("Ratio", "ratio", "text", ratio(t.ratio_pct), "2.00 means uploaded twice its size"))
@@ -306,6 +306,29 @@ priv fn filter_form(t: Tracker) -> str {
         h.push("<option value='${o.0}'$on>${o.1}</option>")
     }
     h.push("</select></label></div></div><button>Save filter</button></form>")
+    h
+}
+
+/// Pick a known tracker and paste the key; the other fields show only for a tracker that is not listed.
+priv fn add_form(c: Config) -> str {
+    let checked = ""
+    let rest = ""
+    for k in known() {
+        let have = false
+        for t in c.trackers { if t.name == k.name { have = true } }
+        if have { continue }
+        let days = if k.days == 0 { "days not known" } else if k.days == 1 { "1 day" } else { "${k.days} days" }
+        let o = "<option value='${k.name}'>${esc(k.title)} ($days)</option>"
+        if is_checked(k.name) { checked.push(o) } else { rest.push(o) }
+    }
+    if !checked.is_empty() { checked = "<optgroup label='Tried with a real account'>$checked</optgroup>" }
+    let h = "<form class='panel add' method='post' action='/settings/add'><h2>Add a tracker</h2><p class='dim'>Pick yours and paste its API key. The key is tested first, and saved only if it works.</p><div class='fields'><label>Tracker<select name='pick' required><option value=''>Choose</option><option value='torznab'>Other (Prowlarr, Jackett)</option><option value='other'>Another UNIT3D tracker</option>$checked<optgroup label='Not tried yet'>$rest</optgroup></select><small>The days are the site's seeding rule as we know it. Compare them with the site's own rules page</small></label>"
+    h.push(input("API key", "token", "password", "", "From your profile on the site, or from Prowlarr's or Jackett's settings. Not the RSS key or the passkey"))
+    h.push("</div><div class='fields custom'>")
+    h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -"))
+    h.push(input("Address", "url", "text", "", "The site, or the tracker's Torznab feed, such as http://prowlarr:9696/1/api"))
+    h.push(input("Required seeding days", "days", "number", "", "From the site's hit-and-run rule. Empty: taken from the feed, if it says"))
+    h.push("</div><button>Test, then add</button></form>")
     h
 }
 
@@ -322,15 +345,12 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
                 let key = if t.token.is_empty() { "Not set. On the site: Settings, then API key" } else { "Saved. Leave empty to keep it" }
                 h.push("<div class='panel'><h2>${esc(t.name)}</h2><form method='post' action='/settings/tracker/${esc(t.name)}'><div class='fields'>")
                 h.push(input("Address", "url", "text", t.url, ""))
-                h.push(input("API token", "token", "password", "", key))
-                h.push(input("Check the list every (seconds)", "poll_s", "number", "${t.poll_s}", "Backup for missed announces"))
-                h.push(check("Use this tracker", "enabled", t.enabled, "Needs a token and the required days"))
+                h.push(input("API key", "token", "password", "", key))
+                h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
+                h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
                 h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/${esc(t.name)}'>Test, then save</button><a href='/filters/${esc(t.name)}'>Edit filter</a></div></form></div>")
             }
-            h.push("<form class='panel' method='post' action='/settings/add'><h2>Add a UNIT3D tracker</h2><div class='fields'>")
-            h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -"))
-            h.push(input("Address", "url", "text", "", "https://example.org"))
-            h.push("</div><button>Add tracker</button></form>")
+            h.push(add_form(c))
         },
         "announce" => {
             h.push("<div class='panel'><h2>Matrix announce room</h2>")
@@ -463,16 +483,34 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
         13 => {
             let i = index_of(c, name)?
             let url = site(get(f, "url"))
-            if !is_safe_url(url) { fail Oops { why: "the tracker's address must start with https://" } }
-            if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API token again when changing the address" } }
+            let probe = c.trackers[i].clone()
+            if probe.kind == "torznab" { url = feed_url(url) }
+            probe.url = url.clone()
+            if bad_address(probe) is .Some(why) { fail Oops { why: why } }
+            if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API key again when changing the address" } }
             c.trackers[i].url = url
             if !get(f, "token").is_empty() { c.trackers[i].token = get(f, "token") }
-            c.trackers[i].poll_s = num(f, "poll_s", 86_400)?
+            c.trackers[i].poll_s = 60 * num(f, "poll_min", 1440)?
             c.trackers[i].enabled = get(f, "enabled") == "1"
             "/settings?tab=indexers&saved=1"
         },
         14 => {
-            c.trackers.push(Tracker { name: get(f, "name"), url: site(get(f, "url")) })
+            let pick = get(f, "pick")
+            let t = Tracker { name: get(f, "name"), url: site(get(f, "url")), poll_s: 300 }
+            if pick == "other" || pick == "torznab" {
+                if !get(f, "days").is_empty() { t.days = num(f, "days", 3650)? }
+                if pick == "torznab" { t.kind = "torznab"; t.url = feed_url(t.url) }
+            } else {
+                let found = false
+                for k in known() { if k.name == pick { found = true; t.name = k.name.clone(); t.url = k.url.clone(); t.days = k.days } }
+                if !found { fail Oops { why: "choose a tracker first" } }
+                if !c.matrix.enabled && c.matrix.room.is_empty() { if known_room(pick) is .Some(m) { c.matrix = m.clone() } }
+            }
+            if bad_address(t) is .Some(why) { fail Oops { why: why } }
+            t.token = get(f, "token")
+            // Safe to switch on: nothing is grabbed until Grab is on.
+            t.enabled = t.days > 0
+            c.trackers.push(t)
             "/settings?tab=indexers&saved=1"
         },
         15 => {
@@ -513,6 +551,7 @@ pub fn command(route: u32, name: str, f: Vec<(str, str)>) -> Option<(Cmd, str, s
         22 => if is_number(get(f, "id")) { .Some((Cmd.Grab { tracker: get(f, "tracker"), id: get(f, "id") }, "/releases", "")) } else { .None },
         23 => .Some((Cmd.TestClient { form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
         24 => .Some((Cmd.TestTracker { name: name.clone(), form: f.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
+        25 => .Some((Cmd.TestTracker { name: "", form: f.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
         _ => .None,
     }
 }
@@ -553,7 +592,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Post, "/settings/app", 11)?
         b.add(.Post, "/settings/client", 12)?
         b.add(.Post, "/settings/tracker/{name}", 13)?
-        b.add(.Post, "/settings/add", 14)?
+        b.add(.Post, "/settings/add", 25)?
         b.add(.Post, "/settings/room", 15)?
         b.add(.Post, "/settings/signin", 16)?
         b.add(.Post, "/settings/signout", 17)?

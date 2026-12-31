@@ -60,6 +60,10 @@ class Tracker(Base):
             return self.out(200, release(q["name"], float(q["gb"]), q.get("free", "1") == "1"))
         if m := re.match(r"/torrent/download/(\d+)\.key$", p.path):
             return self.out(200, b"d7:comment40:" + b"-" * 40 + b"4:infod4:name4:" + m[1].encode() + b"ee", "application/x-bittorrent")
+        if p.path == "/1/api":  # what Prowlarr would answer
+            if dict(up.parse_qsl(p.query)).get("apikey") != "feed-key": return self.out(401, "")
+            rows = "".join(f'<item><title>{r["attributes"]["name"]}</title><guid>https://localhost:9443/torrents/{r["id"]}</guid><size>{int(r["attributes"]["size"])}</size><enclosure url="{r["attributes"]["download_link"]}" length="1" type="application/x-bittorrent" /><torznab:attr name="minimumseedtime" value="432000" /><torznab:attr name="downloadvolumefactor" value="0" /></item>' for r in RELEASES[::-1])
+            return self.out(200, f'<?xml version="1.0"?><rss><channel>{rows}</channel></rss>', "application/rss+xml")
         if self.headers.get("Authorization") != "Bearer demo-token": return self.out(401, {})
         if p.path == "/api/torrents/filter": return self.out(200, {"data": RELEASES[::-1][:25]})
         for r in RELEASES:

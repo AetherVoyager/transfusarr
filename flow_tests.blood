@@ -80,7 +80,7 @@ test "a saved key never follows a changed address" {
     let c = transfusarr.Config { qbit: transfusarr.Qbit { url: "http://127.0.0.1:1", pass: "old" }, limits: transfusarr.Limits {}, trackers: [transfusarr.Tracker { name: "demo", url: "https://t.example", token: "tok" }] }
     let a: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 12, "", [("url", "https://evil.example"), ("user", "u"), ("pass", "")])
     assert a is .Err(_)
-    let b: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 13, "demo", [("url", "https://evil.example"), ("token", ""), ("poll_s", "60")])
+    let b: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 13, "demo", [("url", "https://evil.example"), ("token", ""), ("poll_min", "1")])
     assert b is .Err(_)
     assert c.trackers[0].url == "https://t.example" && c.qbit.url == "http://127.0.0.1:1"
 }
@@ -105,4 +105,35 @@ test "buttons only accept real targets" {
     assert transfusarr.command(20, "", []) is .None
     assert transfusarr.command(22, "", [("tracker", "demo"), ("id", "1/../2")]) is .None
     assert transfusarr.command(22, "", [("tracker", "demo"), ("id", "12")]) is .Some(_)
+}
+
+test "every known tracker is usable as it is" {
+    let c = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {} }
+    for k in transfusarr.known() {
+        assert !k.title.is_empty() && k.days <= 30 && k.url.starts_with("https://")
+        c.trackers.push(transfusarr.Tracker { name: k.name.clone(), url: k.url.clone(), token: "x", days: if k.days == 0 { 7 } else { k.days }, enabled: true })
+    }
+    assert c.trackers.len() > 60
+    assert transfusarr.check_config(c) is .None
+}
+
+test "adding a known tracker needs only the key" {
+    let c = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {} }
+    let _ = transfusarr.apply(mut c, 14, "", [("pick", "blutopia"), ("token", "k"), ("url", "https://evil.example")])?
+    assert c.trackers[0].url == "https://blutopia.cc" && c.trackers[0].days == 7 && c.trackers[0].enabled
+    assert c.matrix.tracker == "blutopia" && !c.matrix.enabled && !c.grab
+    let again: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 14, "", [("pick", "blutopia"), ("token", "k")])
+    assert again is .Ok(_) && transfusarr.check_config(c) is .Some(_)
+    let none: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 14, "", [("pick", ""), ("token", "k")])
+    assert none is .Err(_)
+}
+
+test "an unlisted tracker, and announce rooms already set are kept" {
+    let c = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {}, matrix: transfusarr.Matrix { room: "#mine:x" } }
+    let _ = transfusarr.apply(mut c, 14, "", [("pick", "other"), ("name", "demo"), ("url", "https://t.example/"), ("days", "0"), ("token", "k")])?
+    assert c.trackers[0].url == "https://t.example" && !c.trackers[0].enabled
+    let _ = transfusarr.apply(mut c, 14, "", [("pick", "blutopia"), ("token", "k")])?
+    assert c.matrix.room == "#mine:x"
+    let bad: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 14, "", [("pick", "other"), ("name", "p"), ("url", "http://t.example"), ("days", "7"), ("token", "k")])
+    assert bad is .Err(_)
 }

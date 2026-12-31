@@ -83,6 +83,7 @@ button:hover,.btn:hover{background:#a91329}button:active,.btn:active{transform:s
 button.quiet,.btn.quiet{background:#262322;color:var(--text)}button.quiet:hover,.btn.quiet:hover{background:#3a3533}
 button.small,.btn.small{padding:.35rem .7rem;font-size:.88rem}
 button.on{background:#3a3533;color:var(--ok)}
+@supports selector(:has(a)){.add .custom{display:none}.add:has(option:is([value=other],[value=torznab]):checked) .custom{display:grid;animation:arrive .4s var(--out)}}
 .row{display:flex;flex-wrap:wrap;gap:.8rem 1.2rem;align-items:center}
 .note{display:flex;gap:.7rem;padding:.85rem 1.1rem;background:var(--raise);margin-bottom:1.3rem;overflow-wrap:anywhere}
 .note svg.i{margin-top:.25rem}.note p{margin:0}

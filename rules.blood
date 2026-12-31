@@ -23,6 +23,8 @@ pub struct Item {
     pub size: u64
     pub free: bool
     pub link: str
+    /// Required seeding days of this release, where the feed says so.
+    pub need_days: u64 = 0
 }
 
 /// A torrent as qBittorrent reports it.
@@ -58,12 +60,13 @@ pub fn wants(t: Tracker, i: Item, today: u64) -> Verdict {
     if i.size == 0 { return .No { why: "size unknown" } }
     if i.size < t.min_gb * GB { return .No { why: "too small" } }
     if i.size > t.max_gb * GB { return .No { why: "too big" } }
+    if i.need_days > t.days { return .No { why: "needs ${i.need_days} seeding days, your filter says ${t.days}" } }
     if t.freeleech_only && !i.free { return .No { why: "not freeleech" } }
     for w in t.must { if !has_word(i.name, w) { return .No { why: "name lacks $w" } } }
     for w in t.never { if has_word(i.name, w) { return .No { why: "name has $w" } } }
     if today >= t.max_per_day { return .No { why: "daily limit reached" } }
     // Never send the key to another site.
-    if !i.link.starts_with("${t.url}/") { return .No { why: "download link is on another site" } }
+    if !i.link.starts_with("${home(t)}/") { return .No { why: "download link is on another site" } }
     .Yes { why: "matches" }
 }
 

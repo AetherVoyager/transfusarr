@@ -10,6 +10,7 @@ pub enum Cmd {
     Grab { tracker: str, id: str }
     /// Tries what was typed and saves it only if it works.
     TestClient { form: Vec<(str, str)> }
+    /// Without a name the form adds a new tracker.
     TestTracker { name: str, form: Vec<(str, str)> }
 }
 
@@ -54,8 +55,8 @@ pub fn check_config(c: Config) -> Option<str> {
         if names.contains(t.name) { return .Some("tracker ${t.name} is listed twice") }
         names.push(t.name.clone())
         if !t.enabled { continue }
-        if !t.url.starts_with("https://") || t.url.ends_with("/") { return .Some("${t.name}: the address must start with https:// and not end with /") }
-        if t.token.is_empty() { return .Some("${t.name}: the API token is empty") }
+        if bad_address(t) is .Some(why) { return .Some("${t.name}: $why") }
+        if t.token.is_empty() { return .Some("${t.name}: the API key is empty") }
         if t.days == 0 { return .Some("${t.name}: set the site's required seeding days first (Filters)") }
         if t.ratio_pct < 100 { return .Some("${t.name}: the ratio must be at least 1.0") }
         if t.rule != "days" && t.rule != "either" && t.rule != "both" { return .Some("${t.name}: rule must be days, either or both") }

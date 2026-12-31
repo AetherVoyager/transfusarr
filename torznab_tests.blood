@@ -1,0 +1,50 @@
+namespace transfusarr.torznab_tests
+
+priv const FEED: str = "<?xml version=\"1.0\"?><rss version=\"1.0\"><channel><title>Prowlarr</title><item><title>Glass &amp; Half 2015 1080p</title><guid>https://t.example/torrents/7</guid><size>5000000000</size><link>http://prowlarr:9696/1/download?apikey=k&amp;link=x</link><enclosure url=\"http://prowlarr:9696/1/download?apikey=k&amp;link=x\" length=\"5\" type=\"application/x-bittorrent\" /><torznab:attr name=\"minimumseedtime\" value=\"604801\" /><torznab:attr name=\"downloadvolumefactor\" value=\"0\" /></item><item><title><![CDATA[Second <one>]]></title><guid isPermaLink=\"false\">abc</guid><size>1</size><link>magnet:?xt=1</link></item></channel></rss>"
+
+priv fn feed_tracker() -> transfusarr.Tracker {
+    transfusarr.Tracker { name: "mine", url: "http://prowlarr:9696/1/api", kind: "torznab", token: "k", days: 8 }
+}
+
+test "a feed is read, with each release's own seeding days" {
+    let v = transfusarr.parse_feed(FEED)?
+    assert v.len() == 2
+    assert v[0].name == "Glass & Half 2015 1080p" && v[0].size == 5_000_000_000 && v[0].free && v[0].need_days == 8
+    assert v[0].link == "http://prowlarr:9696/1/download?apikey=k&link=x"
+    assert v[1].name == "Second <one>" && !v[1].free && v[1].need_days == 0
+    assert transfusarr.is_number(v[0].id) && v[0].id != v[1].id
+}
+
+test "errors and other pages are not feeds" {
+    for bad in ["", "<html>", "<error code=\"100\" description=\"Invalid API Key\" />"] {
+        let r: Result<Vec<transfusarr.Item>, transfusarr.Oops> = try transfusarr.parse_feed(bad)
+        assert r is .Err(_)
+    }
+}
+
+test "a release that needs longer than the filter says is skipped" {
+    let i = transfusarr.parse_feed(FEED)?[0].clone()
+    let t = feed_tracker()
+    assert transfusarr.wants(t, i, 0) is .Yes(_)
+    t.days = 7
+    assert transfusarr.wants(t, i, 0) is .No(_)
+}
+
+test "the key goes only to the feed's own server" {
+    let i = transfusarr.parse_feed(FEED)?[0].clone()
+    let t = feed_tracker()
+    t.url = "http://jackett:9117/api"
+    assert transfusarr.wants(t, i, 0) is .No(_)
+    t.url = "http://prowlarr:969/1/api"
+    assert transfusarr.wants(t, i, 0) is .No(_)
+}
+
+test "feed addresses" {
+    let t = feed_tracker()
+    assert transfusarr.bad_address(t) is .None
+    for bad in ["http://feeds.example.org/1/api", "ftp://x/api", "http://prowlarr:9696/1/api?apikey=k"] { t.url = bad.clone(); assert transfusarr.bad_address(t) is .Some(_) }
+    t.kind = "unit3d"
+    t.url = "http://prowlarr:9696"
+    assert transfusarr.bad_address(t) is .Some(_)
+    assert transfusarr.feed_url("http://p:9696/1") == "http://p:9696/1/api" && transfusarr.feed_url("http://p:9696/1/api") == "http://p:9696/1/api"
+}
