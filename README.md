@@ -119,10 +119,6 @@ Forgot the password? Run `transfusarr reset-login` in its data folder (with Dock
 
 `transfusarr health`, run in the data folder, prints one line and exits with 0 (fine), 1 (warning) or 2 (broken). The Docker health check uses it.
 
-## Try it without a tracker
-
-`tests/demo.py`, `tests/matrix.py` and `tests/irc.py` imitate a tracker, qBittorrent and the announce rooms. The screenshots above come from them. `tests/clients.sh` starts a real Transmission and Deluge in Docker for `tests/clients.py`.
-
 ## Credits
 
 - [**Blood**](https://blood-lang.org) by Anomaly (MIT): the language, its web server and its HTTPS client. Transfusarr's look is a tribute to its website. Transfusarr is not made or endorsed by Anomaly.
