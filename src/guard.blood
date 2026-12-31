@@ -92,8 +92,6 @@ pub struct Facts {
     pub ready: bool = true
     pub problem: str = ""
     pub issues: Vec<str> = []
-    pub room: str = "off"
-    pub room_idle_s: u64 = 0
     pub stuck: u64 = 0
     pub braked: bool = false
     pub uploaded: u64 = 0
@@ -101,12 +99,17 @@ pub struct Facts {
     pub torrents: u64 = 0
 }
 
+/// What servmon should hear of a tracker's Matrix room, if anything.
+pub fn room_trouble(name: str, state: str, idle_s: u64) -> Option<str> {
+    if state == "not signed in" { return .Some("$name: Matrix sign-in needed: announces are off") }
+    if state != "listening" && idle_s > 900 { return .Some("$name: no Matrix connection for ${idle_s / 60} min") }
+    .None
+}
+
 pub fn health(f: Facts, now: u64) -> Health {
     if !f.ready { return Health { at: now, level: 0, msg: "not set up yet: ${f.problem}" } }
     if !f.problem.is_empty() { return Health { at: now, level: 2, msg: f.problem.clone() } }
     let bad: Vec<str> = []
-    if f.room == "not signed in" { bad.push("Matrix sign-in needed: announces are off") }
-        else if f.room != "off" && f.room != "listening" && f.room_idle_s > 900 { bad.push("no Matrix connection for ${f.room_idle_s / 60} min") }
     for i in f.issues { bad.push(i.clone()) }
     if f.braked { bad.push("uploads slowed: ${of_cap(f.uploaded, f.cap_gb)} used") }
     if f.stuck > 0 { bad.push("${f.stuck} stuck download(s)") }
