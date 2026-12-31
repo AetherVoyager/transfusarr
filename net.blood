@@ -1,0 +1,235 @@
+/// Everything that leaves this machine: the tracker API, qBittorrent, and the seedbox report.
+/// Errors never carry a URL, header or body, because those hold keys.
+namespace transfusarr
+
+pub struct Oops { pub why: str }
+
+priv const MAX_REPLY: u64 = 33_554_432
+
+pub fn secs(total: u64) -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: 10_000, headers_ms: total * 1000, total_ms: total * 1000, idle_ms: total * 1000 }
+}
+
+pub fn send(what: str, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Oops } {
+    let limited = (move req).with_max_response_bytes(MAX_REPLY)
+    try { http.Client.execute(limited)? } catch {
+        http.ClientError.Request { method: _, url: _, kind: _ } => fail Oops { why: "$what: no connection" },
+        http.ClientError.Response { method: _, url: _, status, headers: _, body: _, kind: _ } => fail Oops { why: "$what: bad reply ($status)" },
+    }
+}
+
+pub fn body_text(what: str, r: http.ClientResponse) -> str fails { Oops } {
+    r.text() catch { _ => fail Oops { why: "$what: reply is not text" } }
+}
+
+// ---- tracker ----
+
+@derive(std.Json)
+pub struct ApiAttrs {
+    pub name: str
+    pub size: u64
+    pub freeleech: str = "0%"
+    pub download_link: str
+}
+
+@derive(std.Json)
+pub struct ApiTorrent {
+    pub id: str
+    pub attributes: ApiAttrs
+}
+
+@derive(std.Json)
+pub struct ApiPage { pub data: Vec<ApiTorrent> }
+
+priv fn to_item(t: ApiTorrent) -> Item {
+    Item {
+        id: t.id.clone(),
+        name: t.attributes.name.clone(),
+        size: t.attributes.size,
+        free: t.attributes.freeleech == "100%",
+        link: t.attributes.download_link.clone(),
+    }
+}
+
+pub fn parse_one(text: str) -> Item fails { Oops } {
+    to_item(std.json.decode<ApiTorrent>(text) catch { _ => fail Oops { why: "tracker reply not understood" } })
+}
+
+priv fn ask(t: Tracker, path: str) -> str needs { http.Client } fails { Oops } {
+    let req = http.ClientRequest.get("${t.url}$path").with_timeout(secs(20))
+        .with_header("Accept", "application/json") catch { _ => fail Oops { why: "bad request" } }
+    let authed = (move req).with_bearer(t.token) catch { _ => fail Oops { why: "tracker token has invalid characters" } }
+    let r = send("tracker", move authed)?
+    if r.status != 200 { fail Oops { why: "tracker answered ${r.status}" } }
+    body_text("tracker", r)?
+}
+
+/// One release by number. Unlike the list, UNIT3D does not cache this.
+pub fn release(t: Tracker, id: str) -> Item needs { http.Client } fails { Oops } {
+    parse_one(ask(t, "/api/torrents/$id")?)?
+}
+
+pub fn parse_page(text: str) -> Vec<Item> fails { Oops } {
+    let page = std.json.decode<ApiPage>(text) catch { _ => fail Oops { why: "tracker list not understood" } }
+    let out: Vec<Item> = []
+    for t in page.data { out.push(to_item(t)) }
+    out
+}
+
+pub fn latest(t: Tracker) -> Vec<Item> needs { http.Client } fails { Oops } {
+    parse_page(ask(t, "/api/torrents/filter?perPage=25&sortField=created_at&sortDirection=desc")?)?
+}
+
+/// The .torrent file. Redirects are not followed, so the key only ever goes to the tracker.
+pub fn torrent_file(i: Item) -> Vec<u8> needs { http.Client } fails { Oops } {
+    let r = send("torrent file", http.ClientRequest.get(i.link))?
+    if r.status != 200 { fail Oops { why: "torrent file: answered ${r.status}" } }
+    let b = r.bytes()
+    if b.len < 50 || b[0] != 'd' || b[b.len - 1] != 'e' { fail Oops { why: "torrent file: not a torrent" } }
+    b.to_vec()
+}
+
+// ---- qBittorrent ----
+
+@derive(std.Json)
+pub struct QbitTorrent {
+    pub hash: str
+    pub name: str
+    pub category: str = ""
+    pub tags: str = ""
+    pub state: str
+    pub size: i64
+    pub uploaded: i64
+    pub seeding_time: i64
+    pub amount_left: i64
+    pub up_limit: i64 = 0
+}
+
+/// Negative numbers mean "not known"; `left` then stays above zero, so nothing gets removed.
+pub fn parse_held(text: str) -> Vec<Held> fails { Oops } {
+    let rows = std.json.decode<Vec<QbitTorrent>>(text) catch { _ => fail Oops { why: "qBittorrent list not understood" } }
+    let out: Vec<Held> = []
+    for q in rows {
+        out.push(Held {
+            hash: q.hash.clone(),
+            name: q.name.clone(),
+            category: q.category.clone(),
+            tags: q.tags.clone(),
+            state: q.state.clone(),
+            size: if q.size > 0 { q.size.to_u64() } else { 0 },
+            uploaded: if q.uploaded > 0 { q.uploaded.to_u64() } else { 0 },
+            seeded_s: if q.seeding_time > 0 { q.seeding_time.to_u64() } else { 0 },
+            left: if q.amount_left >= 0 { q.amount_left.to_u64() } else { 1 },
+            up_limit: if q.up_limit > 0 { q.up_limit.to_u64() } else { 0 },
+        })
+    }
+    out
+}
+
+pub const LOGIN_REFUSED: str = "qBittorrent login refused"
+
+pub fn login(q: Qbit) -> str needs { http.Client } fails { Oops } {
+    let form = "username="
+    std.url.encode_component(mut form, q.user)
+    form.push("&password=")
+    std.url.encode_component(mut form, q.pass)
+    let req = http.ClientRequest.post("${q.url}/api/v2/auth/login").with_text_body(form)
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", move req)?
+    let cookie = r.headers.get("Set-Cookie") ?? ""
+    let first = cookie.split(";")
+    if r.status != 200 || first.is_empty() || !first[0].contains("SID=") { fail Oops { why: LOGIN_REFUSED.clone() } }
+    first[0].clone()
+}
+
+priv fn with_cookie(move r: http.ClientRequest, sid: str) -> http.ClientRequest fails { Oops } {
+    (move r).with_header("Cookie", sid) catch { _ => fail Oops { why: "bad request" } }
+}
+
+/// Only transfusarr's own torrents.
+pub fn held(q: Qbit, sid: str) -> Vec<Held> needs { http.Client } fails { Oops } {
+    let r = send("qBittorrent", with_cookie(http.ClientRequest.get("${q.url}/api/v2/torrents/info?tag=transfusarr"), sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent answered ${r.status}" } }
+    parse_held(body_text("qBittorrent", r)?)?
+}
+
+priv const EDGE: str = "transfusarr-7d1f0c52b9e84a36"
+
+pub fn upload_body(file: [u8], category: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for f in [("category", category.clone()), ("tags", "transfusarr")] {
+        b.push_bytes("--$EDGE\r\nContent-Disposition: form-data; name=\"${f.0}\"\r\n\r\n${f.1}\r\n")
+    }
+    b.push_bytes("--$EDGE\r\nContent-Disposition: form-data; name=\"torrents\"; filename=\"a.torrent\"\r\nContent-Type: application/x-bittorrent\r\n\r\n")
+    b.push_bytes(file)
+    b.push_bytes("\r\n--$EDGE--\r\n")
+    b
+}
+
+pub fn add(q: Qbit, sid: str, file: [u8], category: str) needs { http.Client } fails { Oops } {
+    let req = http.ClientRequest.post("${q.url}/api/v2/torrents/add").with_bytes_body(upload_body(file, category))
+        .with_header("Content-Type", "multipart/form-data; boundary=$EDGE") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", with_cookie(move req, sid)?)?
+    if r.status != 200 || body_text("qBittorrent", r)?.trim() != "Ok." { fail Oops { why: "qBittorrent did not take the torrent (${r.status})" } }
+}
+
+pub fn is_hash(h: str) -> bool {
+    if h.len() != 40 && h.len() != 64 { return false }
+    let b: [u8] = h
+    for c in b { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+/// Deletes one torrent and its files. The hash check matters: qBittorrent also accepts "all".
+pub fn delete(q: Qbit, sid: str, hash: str) needs { http.Client } fails { Oops } {
+    if !is_hash(hash) { fail Oops { why: "refusing to delete: odd hash" } }
+    let req = http.ClientRequest.post("${q.url}/api/v2/torrents/delete").with_text_body("hashes=$hash&deleteFiles=true")
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", with_cookie(move req, sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent delete answered ${r.status}" } }
+}
+
+/// Limits the upload of these torrents to `limit` bytes per second each; 0 = no limit.
+pub fn limit_upload(q: Qbit, sid: str, hashes: Vec<str>, limit: u64) needs { http.Client } fails { Oops } {
+    let list = ""
+    for h in hashes {
+        if !is_hash(h) { continue }
+        if !list.is_empty() { list.push("%7C") }
+        list.push(h)
+    }
+    if list.is_empty() { return }
+    let req = http.ClientRequest.post("${q.url}/api/v2/torrents/setUploadLimit").with_text_body("hashes=$list&limit=$limit")
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", with_cookie(move req, sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent upload limit answered ${r.status}" } }
+}
+
+@derive(std.Json)
+priv struct MainData { pub server_state: ServerState }
+
+@derive(std.Json)
+priv struct ServerState {
+    pub free_space_on_disk: i64 = 0
+    pub alltime_ul: i64 = 0
+}
+
+/// Free disk and all-time upload, from qBittorrent itself.
+pub fn client_numbers(q: Qbit, sid: str) -> (u64, u64) needs { http.Client } fails { Oops } {
+    let r = send("qBittorrent", with_cookie(http.ClientRequest.get("${q.url}/api/v2/sync/maindata"), sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent answered ${r.status}" } }
+    let m = std.json.decode<MainData>(body_text("qBittorrent", r)?) catch { _ => fail Oops { why: "qBittorrent numbers not understood" } }
+    let free: u64 = if m.server_state.free_space_on_disk > 0 { m.server_state.free_space_on_disk.to_u64() } else { 0 }
+    let up: u64 = if m.server_state.alltime_ul > 0 { m.server_state.alltime_ul.to_u64() } else { 0 }
+    (free, up)
+}
+
+// ---- seedbox ----
+
+/// Disk and 30-day traffic, over the restricted SSH key (it can run nothing else).
+pub fn seedbox_usage(path: str, now: u64) -> Usage needs { std.sys.Process } fails { Oops } {
+    let cmd = std.sys.command("ssh")
+    for a in ["-F", path.clone(), "seedbox", "report"] { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = 40_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail Oops { why: "seedbox report did not run" } }
+    parse_usage(out.stdout, now) catch { _ => fail Oops { why: "seedbox report not understood" } }
+}

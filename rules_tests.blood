@@ -1,0 +1,109 @@
+namespace transfusarr.rules_tests
+
+priv fn yes(v: transfusarr.Verdict) -> bool { v is .Yes }
+
+priv fn tracker() -> transfusarr.Tracker {
+    transfusarr.Tracker { name: "blu", url: "https://t.example", days: 7, extra_h: 0, rule: "either" }
+}
+
+priv fn held() -> transfusarr.Held {
+    transfusarr.Held { hash: "aa", name: "X", category: "blu", tags: "transfusarr", state: "stalledUP", size: 10 * transfusarr.GB, uploaded: 0, seeded_s: 0, left: 0, up_limit: 0 }
+}
+
+priv fn item() -> transfusarr.Item {
+    transfusarr.Item { id: "1", name: "Some.Show.S01E01.1080p.WEB", size: 5 * transfusarr.GB, free: true, link: "https://t.example/torrent/download/1.k" }
+}
+
+priv fn usage() -> Option<transfusarr.Usage> {
+    .Some(transfusarr.Usage { at: 1000, used: 100 * transfusarr.GB, quota: 964 * transfusarr.GB, upload: 10 * transfusarr.GB })
+}
+
+test "removal: ratio or days, whichever is first" {
+    let t = tracker()
+    assert !yes(transfusarr.may_remove(t, held()))
+    assert yes(transfusarr.may_remove(t, transfusarr.Held { uploaded: 20 * transfusarr.GB, ..held() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { uploaded: 19 * transfusarr.GB, ..held() }))
+    assert yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 7 * 86_400, ..held() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 7 * 86_400 - 1, ..held() }))
+}
+
+test "removal: days rule ignores ratio, unknown rule never removes" {
+    let t = transfusarr.Tracker { rule: "days", ..tracker() }
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { uploaded: 90 * transfusarr.GB, ..held() }))
+    assert yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 7 * 86_400, ..held() }))
+    let odd = transfusarr.Tracker { rule: "x", ..tracker() }
+    assert !yes(transfusarr.may_remove(odd, transfusarr.Held { uploaded: 90 * transfusarr.GB, seeded_s: 90 * 86_400, ..held() }))
+}
+
+test "removal: both waits for both" {
+    let t = transfusarr.Tracker { rule: "both", ..tracker() }
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { uploaded: 90 * transfusarr.GB, ..held() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 90 * 86_400, ..held() }))
+    assert yes(transfusarr.may_remove(t, transfusarr.Held { uploaded: 20 * transfusarr.GB, seeded_s: 7 * 86_400, ..held() }))
+}
+
+test "removal: never touches what it must not" {
+    let t = tracker()
+    let done = transfusarr.Held { uploaded: 99 * transfusarr.GB, seeded_s: 99 * 86_400, ..held() }
+    assert yes(transfusarr.may_remove(t, done))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { tags: "", ..done.clone() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { tags: "transfusarr2, old", ..done.clone() }))
+    assert yes(transfusarr.may_remove(t, transfusarr.Held { tags: "keepme, transfusarr", ..done.clone() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { category: "other", ..done.clone() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { left: 1, ..done.clone() }))
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { size: 0, ..done.clone() }))
+    for s in ["checkingUP", "moving", "error", "missingFiles", "downloading", ""] {
+        assert !yes(transfusarr.may_remove(t, transfusarr.Held { state: s.clone(), ..done.clone() }))
+    }
+    assert !yes(transfusarr.may_remove(transfusarr.Tracker { days: 0, ..tracker() }, done))
+    assert !yes(transfusarr.may_remove(transfusarr.Tracker { ratio_pct: 0, ..tracker() }, done))
+}
+
+test "grab: filter" {
+    let t = tracker()
+    assert yes(transfusarr.wants(t, item(), 0))
+    assert !yes(transfusarr.wants(t, item(), 3))
+    assert !yes(transfusarr.wants(t, transfusarr.Item { free: false, ..item() }, 0))
+    assert !yes(transfusarr.wants(t, transfusarr.Item { size: 0, ..item() }, 0))
+    assert !yes(transfusarr.wants(t, transfusarr.Item { size: 16 * transfusarr.GB, ..item() }, 0))
+    assert !yes(transfusarr.wants(t, transfusarr.Item { size: 1000, ..item() }, 0))
+    assert !yes(transfusarr.wants(t, transfusarr.Item { link: "https://t.example.evil/x", ..item() }, 0))
+    assert yes(transfusarr.wants(transfusarr.Tracker { must: ["1080P"], ..tracker() }, item(), 0))
+    assert !yes(transfusarr.wants(transfusarr.Tracker { must: ["2160p"], ..tracker() }, item(), 0))
+    assert !yes(transfusarr.wants(transfusarr.Tracker { never: ["web"], ..tracker() }, item(), 0))
+}
+
+test "grab: room" {
+    let l = transfusarr.Limits { max_upload_30d_gb: 225, cap_30d_gb: 250 }
+    let g = transfusarr.GB
+    assert yes(transfusarr.has_room(usage(), l, 0, 10 * g, 1010))
+    assert !yes(transfusarr.has_room(.None, l, 0, 10 * g, 1010))
+    assert !yes(transfusarr.has_room(usage(), l, 0, 10 * g, 1000 + 601))
+    assert !yes(transfusarr.has_room(usage(), l, 0, 10 * g, 999))
+    assert !yes(transfusarr.has_room(usage(), l, 0, 825 * g, 1010))
+    assert !yes(transfusarr.has_room(usage(), l, 820 * g, 10 * g, 1010))
+    assert !yes(transfusarr.has_room(.Some(transfusarr.Usage { at: 1000, used: 0, quota: 964 * g, upload: 225 * g }), l, 0, g, 1010))
+    assert !yes(transfusarr.has_room(.Some(transfusarr.Usage { at: 1000, used: 0, quota: 0, upload: 0 }), l, 0, g, 1010))
+}
+
+test "seedbox report is read" {
+    let text = "Disk quotas for user x (uid 1): \n     Filesystem  blocks   quota   limit   grace\n       /dev/vda 950479312  1010827264 1263534080           62981\na:2:{s:3:\"raw\";a:5:{s:5:\"month\";d:60195.849495887756;s:4:\"week\";d:1.5;}}"
+    let u = transfusarr.parse_usage(text, 5)?
+    assert u.used == 950_479_312 * 1024
+    assert u.quota == 1_010_827_264 * 1024
+    assert u.upload == 60_195 * 1_048_576
+}
+
+test "a broken seedbox report is refused" {
+    for bad in ["", "/dev/vda 1", "/dev/vda 1 2 3", "/dev/vda x 2 3 s:5:\"month\";d:1;", "s:5:\"month\";d:1;"] {
+        let r: Option<transfusarr.Usage> = try transfusarr.parse_usage(bad, 5)
+        assert r.is_none()
+    }
+}
+
+test "removal: waits for the extra hours too" {
+    let t = transfusarr.Tracker { extra_h: 12, rule: "days", ..tracker() }
+    assert !yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 7 * 86_400 + 12 * 3600 - 1, ..held() }))
+    assert yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 7 * 86_400 + 12 * 3600, ..held() }))
+    assert transfusarr.Tracker { name: "a", url: "b" }.extra_h == 12
+}

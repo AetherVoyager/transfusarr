@@ -1,0 +1,130 @@
+/// The decisions, as pure functions: no clock, disk or network. Anything unknown means "do nothing".
+namespace transfusarr
+
+@derive(std.Eq, std.Show)
+pub enum Verdict {
+    Yes { why: str }
+    No { why: str }
+}
+
+/// What the seedbox last reported.
+@derive(Copy)
+pub struct Usage {
+    pub at: u64
+    pub used: u64
+    pub quota: u64
+    pub upload: u64
+}
+
+/// A release as the tracker lists it.
+pub struct Item {
+    pub id: str
+    pub name: str
+    pub size: u64
+    pub free: bool
+    pub link: str
+}
+
+/// A torrent as qBittorrent reports it.
+pub struct Held {
+    pub hash: str
+    pub name: str
+    pub category: str
+    pub tags: str
+    pub state: str
+    pub size: u64
+    pub uploaded: u64
+    pub seeded_s: u64
+    pub left: u64
+    /// Upload limit in bytes per second; 0 = none.
+    pub up_limit: u64
+}
+
+pub fn has_word(name: str, word: str) -> bool {
+    std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(word))
+}
+
+/// Room for `size` more bytes, counting what was approved but may not show in the quota yet.
+pub fn has_room(u: Option<Usage>, l: Limits, pending: u64, size: u64, now: u64) -> Verdict {
+    let .Some(x) = u else { return .No { why: "no disk numbers yet" } }
+    if x.quota == 0 { return .No { why: "no free space reported" } }
+    if now < x.at || now - x.at > l.stale_min * 60 { return .No { why: "disk numbers are stale" } }
+    if l.max_upload_30d_gb > 0 && x.upload >= l.max_upload_30d_gb * GB { return .No { why: "30-day upload budget is used" } }
+    if x.used + pending + size + l.min_free_gb * GB > x.quota { return .No { why: "not enough disk" } }
+    .Yes { why: "fits" }
+}
+
+pub fn wants(t: Tracker, i: Item, today: u64) -> Verdict {
+    if i.size == 0 { return .No { why: "size unknown" } }
+    if i.size < t.min_gb * GB { return .No { why: "too small" } }
+    if i.size > t.max_gb * GB { return .No { why: "too big" } }
+    if t.freeleech_only && !i.free { return .No { why: "not freeleech" } }
+    for w in t.must { if !has_word(i.name, w) { return .No { why: "name lacks $w" } } }
+    for w in t.never { if has_word(i.name, w) { return .No { why: "name has $w" } } }
+    if today >= t.max_per_day { return .No { why: "daily limit reached" } }
+    // Never send the key to another site.
+    if !i.link.starts_with("${t.url}/") { return .No { why: "download link is on another site" } }
+    .Yes { why: "matches" }
+}
+
+/// qBittorrent states in which a finished torrent is settled.
+pub fn is_settled(state: str) -> bool {
+    match state {
+        "uploading" | "stalledUP" | "queuedUP" | "forcedUP" | "pausedUP" | "stoppedUP" => true,
+        _ => false,
+    }
+}
+
+/// `tags` is qBittorrent's comma-separated list.
+pub fn is_ours(h: Held) -> bool {
+    for t in h.tags.split(",") { if t.trim() == "transfusarr" { return true } }
+    false
+}
+
+pub fn may_remove(t: Tracker, h: Held) -> Verdict {
+    if !is_ours(h) { return .No { why: "not added by transfusarr" } }
+    if h.category != t.name { return .No { why: "other tracker" } }
+    if t.days == 0 { return .No { why: "required days not set" } }
+    if t.ratio_pct == 0 { return .No { why: "ratio not set" } }
+    if h.left != 0 || h.size == 0 { return .No { why: "not finished" } }
+    if !is_settled(h.state) { return .No { why: "state is ${h.state}" } }
+    let pct = ratio_pct(h)
+    let by_ratio = pct >= t.ratio_pct
+    let by_days = h.seeded_s >= t.days * 86_400 + t.extra_h * 3600
+    let facts = "ratio $pct%, seeded ${h.seeded_s / 3600}h"
+    let ok = match t.rule {
+        "days" => by_days,
+        "either" => by_ratio || by_days,
+        "both" => by_ratio && by_days,
+        _ => false,
+    }
+    if ok { .Yes { why: facts } } else { .No { why: facts } }
+}
+
+/// Uploaded as a percentage of the torrent's size.
+pub fn ratio_pct(h: Held) -> u64 {
+    if h.size < 100 { return 0 }
+    h.uploaded / (h.size / 100)
+}
+
+/// `quota -w` plus the panel's traffic file, as the restricted seedbox key prints them.
+pub fn parse_usage(text: str, now: u64) -> Usage fails { std.Malformed, std.Overflow, NotFound } {
+    let used: Option<u64> = .None
+    let quota: u64 = 0
+    for line in text.lines() {
+        if line.trim().starts_with("/dev/") {
+            let nums: Vec<str> = []
+            for w in line.trim().split(" ") { if !w.is_empty() { nums.push(w.clone()) } }
+            if nums.len() < 3 { fail std.Malformed { at: 0 } }
+            used = .Some(std.num.parse_u64(nums[1].replace("*", ""))? * 1024)
+            quota = std.num.parse_u64(nums[2])? * 1024
+        }
+    }
+    let .Some(u) = used else { fail std.Malformed { at: 0 } }
+    let key = "s:5:\"month\";d:"
+    let from = text.find(key)? + key.len()
+    let to = text.find_from(";", from)?
+    let mib = std.num.parse_f64(text[from..to])?
+    if !(mib >= 0.0 && mib < 1.0e9) { fail std.Malformed { at: from } }
+    Usage { at: now, used: u, quota: quota, upload: mib.to_u64() * 1_048_576 }
+}

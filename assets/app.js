@@ -1,0 +1,33 @@
+// Keeps the page current. No framework: it fetches the same page and swaps the content.
+(() => {
+  const main = document.querySelector("main[data-live]");
+  if (!main) return;
+  const keys = () => new Set([...main.querySelectorAll("[data-key]")].map((e) => e.dataset.key));
+  const vars = () => new Map([...main.querySelectorAll("[data-flow]")].map((e) => [e.dataset.flow, e.getAttribute("style")]));
+  let busy = false;
+  async function refresh() {
+    if (busy || document.hidden || main.contains(document.activeElement) || !getSelection().isCollapsed) return;
+    busy = true;
+    try {
+      const r = await fetch(location.href, { redirect: "manual", cache: "no-store" });
+      if (r.type === "opaqueredirect") return location.reload();
+      if (!r.ok) return;
+      const next = new DOMParser().parseFromString(await r.text(), "text/html").querySelector("main");
+      if (!next) return;
+      const known = keys(), old = vars();
+      main.replaceChildren(...next.childNodes);
+      if (next.dataset.live) main.dataset.live = next.dataset.live; else clearInterval(timer);
+      for (const e of main.querySelectorAll("[data-key]")) if (!known.has(e.dataset.key)) e.classList.add("new");
+      // Start from the old level, so the change is seen flowing.
+      for (const e of main.querySelectorAll("[data-flow]")) {
+        const was = old.get(e.dataset.flow), now = e.getAttribute("style");
+        if (was === undefined || was === now) continue;
+        e.setAttribute("style", was);
+        e.getBoundingClientRect();
+        e.setAttribute("style", now);
+      }
+    } catch { /* offline: try again next time */ } finally { busy = false; }
+  }
+  const timer = setInterval(refresh, main.dataset.live * 1000);
+  document.addEventListener("visibilitychange", refresh);
+})();

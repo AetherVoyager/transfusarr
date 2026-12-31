@@ -1,0 +1,149 @@
+/// Keeping within the seedbox plan, spotting stuck downloads, and the report for servmon. Pure functions.
+namespace transfusarr
+
+/// The seedbox's traffic figure is up to 5 minutes old, long enough to upload 30 GB unseen.
+/// The meter adds what transfusarr's own torrents uploaded since the figure last changed.
+pub struct Meter {
+    pub panel: u64 = 0
+    pub extra: u64 = 0
+    pub before: Vec<(str, u64)> = []
+}
+
+pub fn count(mut m: Meter, panel: u64, held: Vec<Held>) {
+    if panel != m.panel { m.panel = panel; m.extra = 0 }
+    let after: Vec<(str, u64)> = []
+    for h in held {
+        for b in m.before { if b.0 == h.hash && h.uploaded > b.1 { m.extra += h.uploaded - b.1 } }
+        after.push((h.hash.clone(), h.uploaded))
+    }
+    m.before = after
+}
+
+pub fn total(m: Meter) -> u64 { m.panel + m.extra }
+
+/// Bytes per second for all of transfusarr's torrents together, or None for no limit.
+/// What is left of the plan (minus 5 GB for safety) is spread over 7 days.
+/// Once slowed, it stays so until the upload is 5 GB below the starting point.
+pub fn brake(l: Limits, uploaded: u64, braked: bool) -> Option<u64> {
+    if l.cap_30d_gb == 0 || l.max_upload_30d_gb == 0 { return .None }
+    let start = l.max_upload_30d_gb * GB
+    let from = if braked && start > 5 * GB { start - 5 * GB } else { start }
+    if uploaded < from { return .None }
+    let spent = uploaded + 5 * GB
+    let cap = l.cap_30d_gb * GB
+    .Some(if spent >= cap { 0 } else { (cap - spent) / 604_800 })
+}
+
+/// Adds what qBittorrent uploaded since the last look; returns the last 30 days.
+pub fn add_upload(mut s: State, all_time: u64, day: u64) -> u64 {
+    // A smaller number means a reset or another client: count on from there.
+    let more: u64 = if s.all_time > 0 && all_time > s.all_time { all_time - s.all_time } else { 0 }
+    s.all_time = all_time
+    let last = s.days.len()
+    if last > 0 && s.days[last - 1].day == day { s.days[last - 1].up += more } else { s.days.push(Day { day: day, up: more }) }
+    s.days.retain({ d => d.day + 30 > day })
+    let sum: u64 = 0
+    for d in s.days { sum += d.up }
+    sum
+}
+
+/// "12.0 GB of 250 GB", or just the first part when no limit is set.
+pub fn of_cap(up: u64, cap_gb: u64) -> str { if cap_gb == 0 { gb(up) } else { "${gb(up)} of $cap_gb GB" } }
+
+/// Each torrent's share. Never 0, which would mean "no limit"; a trickle still counts as seeding.
+pub fn share(rate: u64, torrents: u64) -> u64 { std.num.max<u64>(rate / std.num.max<u64>(torrents, 1), 256) }
+
+/// Whether a limit is far enough off to be worth a request.
+pub fn is_off(now: u64, want: u64) -> bool { now == 0 || now > want + want / 4 || now + want / 4 < want }
+
+priv fn is_fetching(h: Held) -> bool { h.left > 0 && (h.state == "stalledDL" || h.state == "downloading" || h.state == "metaDL" || h.state == "forcedDL") }
+
+/// Notes when each unfinished download last made progress.
+pub fn watch(old: Vec<Watch>, held: Vec<Held>, now: u64) -> Vec<Watch> {
+    let out: Vec<Watch> = []
+    for h in held {
+        if !is_fetching(h) { continue }
+        let since = now
+        for w in old { if w.hash == h.hash && w.left == h.left { since = w.since } }
+        out.push(Watch { hash: h.hash.clone(), left: h.left, since: since })
+    }
+    out
+}
+
+pub fn idle_h(w: Vec<Watch>, hash: str, now: u64) -> u64 {
+    for x in w { if x.hash == hash && now > x.since { return (now - x.since) / 3600 } }
+    0
+}
+
+/// A dead download: 3 days without progress and less than 5% fetched, below UNIT3D's 10% hit-and-run line.
+pub fn may_drop(h: Held, idle: u64) -> bool {
+    is_ours(h) && is_fetching(h) && idle >= 72 && h.size >= 100 && h.left <= h.size && h.size - h.left < h.size / 20
+}
+
+/// What servmon shows. 0 = ok, 1 = warning, 2 = critical.
+@derive(std.Json)
+pub struct Health {
+    pub at: u64
+    pub level: u8
+    pub msg: str
+}
+
+pub struct Facts {
+    pub ready: bool = true
+    pub problem: str = ""
+    pub issues: Vec<str> = []
+    pub room: str = "off"
+    pub room_idle_s: u64 = 0
+    pub stuck: u64 = 0
+    pub braked: bool = false
+    pub uploaded: u64 = 0
+    pub cap_gb: u64 = 250
+    pub torrents: u64 = 0
+}
+
+pub fn health(f: Facts, now: u64) -> Health {
+    if !f.ready { return Health { at: now, level: 0, msg: "not set up yet: ${f.problem}" } }
+    if !f.problem.is_empty() { return Health { at: now, level: 2, msg: f.problem.clone() } }
+    let bad: Vec<str> = []
+    if f.room == "not signed in" { bad.push("Matrix sign-in needed: announces are off") }
+        else if f.room != "off" && f.room != "listening" && f.room_idle_s > 900 { bad.push("no Matrix connection for ${f.room_idle_s / 60} min") }
+    for i in f.issues { bad.push(i.clone()) }
+    if f.braked { bad.push("uploads slowed: ${of_cap(f.uploaded, f.cap_gb)} used") }
+    if f.stuck > 0 { bad.push("${f.stuck} stuck download(s)") }
+    if bad.is_empty() { return Health { at: now, level: 0, msg: "${f.torrents} torrents, ${of_cap(f.uploaded, f.cap_gb)} uploaded" } }
+    let msg = ""
+    for b in bad { if !msg.is_empty() { msg.push("; ") }; msg.push(b) }
+    Health { at: now, level: 1, msg: msg }
+}
+
+/// A report older than 10 minutes means transfusarr itself is down or hanging.
+pub fn judge(h: Health, now: u64) -> (u8, str) {
+    if now > h.at + 600 { return (2, "transfusarr has not reported for ${(now - h.at) / 60} min") }
+    (std.num.min<u8>(h.level, 2), h.msg.clone())
+}
+
+// ---- stats ----
+
+pub struct Group {
+    pub name: str
+    pub n: u64 = 0
+    pub size: u64 = 0
+    pub uploaded: u64 = 0
+}
+
+pub fn size_group(size: u64) -> str {
+    if size < 5 * GB { "under 5 GB" } else if size < 10 * GB { "5 to 10 GB" } else if size < 20 * GB { "10 to 20 GB" } else { "over 20 GB" }
+}
+
+pub fn kind_group(name: str) -> str {
+    for k in ["2160p", "1080p", "720p"] { if has_word(name, k) { return k.clone() } }
+    "other"
+}
+
+/// Adds one torrent to its group.
+pub fn tally(mut g: Vec<Group>, name: str, size: u64, uploaded: u64) {
+    for i in 0..g.len() {
+        if g[i].name == name { g[i].n += 1; g[i].size += size; g[i].uploaded += uploaded; return }
+    }
+    g.push(Group { name: name.clone(), n: 1, size: size, uploaded: uploaded })
+}

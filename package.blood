@@ -1,0 +1,17 @@
+Package {
+    name: "transfusarr"
+    version: "0.1.0"
+    entry: "transfusarr.main"
+    ffi: .Some { value: Ffi { symbols: ["umask"] } }
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto.openssl", source: .Blood, allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.openssl", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

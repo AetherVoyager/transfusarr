@@ -1,0 +1,65 @@
+namespace transfusarr.auth_tests
+
+test "password hash matches the published PBKDF2-SHA256 vector" {
+    provide { crypto.openssl.Sys, crypto.openssl.Live } {
+        assert transfusarr.hash_password("password", "salt", 4096)? == "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        assert transfusarr.hash_password("Password", "salt", 1)? != transfusarr.hash_password("password", "salt", 1)?
+    }
+}
+
+test "sessions: only the right token, only for 30 days" {
+    let t = "ab".repeat(32)
+    let a = transfusarr.Account { user: "me", salt: "s", hash: "h", rounds: 1 }
+    transfusarr.open_session(mut a, t, 1000)
+    assert a.sessions[0].id != t
+    let g = transfusarr.Gate { account: .Some(a) }
+    assert transfusarr.is_signed_in(g, t, 1001)
+    assert !transfusarr.is_signed_in(g, t, 1000 + transfusarr.SESSION_S)
+    assert !transfusarr.is_signed_in(g, "cd".repeat(32), 1001)
+    assert !transfusarr.is_signed_in(g, "", 1001)
+    assert !transfusarr.is_signed_in(transfusarr.Gate {}, t, 1001)
+}
+
+test "wrong tries make everyone wait, up to 15 minutes" {
+    let g = transfusarr.Gate {}
+    for _ in 0..4 { transfusarr.count_failure(mut g, 100) }
+    assert g.wait_until == 0
+    transfusarr.count_failure(mut g, 100)
+    assert g.wait_until == 130
+    for _ in 0..20 { transfusarr.count_failure(mut g, 100) }
+    assert g.wait_until == 1000
+}
+
+test "weak names and passwords" {
+    assert transfusarr.weak("me", "long enough 1", "long enough 1") is .None
+    assert transfusarr.weak("", "long enough 1", "long enough 1") is .Some(_)
+    assert transfusarr.weak("me", "short", "short") is .Some(_)
+    assert transfusarr.weak("me", "long enough 1", "long enough 2") is .Some(_)
+}
+
+test "upload of the last 30 days from qBittorrent's all-time counter" {
+    let s = transfusarr.State {}
+    assert transfusarr.add_upload(mut s, 500, 100) == 0
+    assert transfusarr.add_upload(mut s, 700, 100) == 200
+    assert transfusarr.add_upload(mut s, 750, 101) == 250
+    // Reset, or another client: only what comes after counts.
+    assert transfusarr.add_upload(mut s, 30, 101) == 250
+    assert transfusarr.add_upload(mut s, 60, 101) == 280
+    assert transfusarr.add_upload(mut s, 60, 130) == 80
+    assert transfusarr.add_upload(mut s, 60, 131) == 0
+}
+
+test "plain http only inside your own network" {
+    for u in ["https://box.example.org", "http://127.0.0.1:8080", "http://qbittorrent:8080", "http://192.168.1.5:8080", "http://100.100.1.1:80"] { assert transfusarr.is_near_url(u) }
+    for u in ["http://box.example.org", "http://8.8.8.8:80", "http://127.0.0.1@evil.example:80", "ftp://10.0.0.1", "http://"] { assert !transfusarr.is_near_url(u) }
+}
+
+test "listen address" {
+    let (a, p) = transfusarr.parse_listen("0.0.0.0:7475")?
+    assert a == 0 && p == 7475
+    assert transfusarr.parse_listen("127.0.0.1:80")?.0 == 2_130_706_433
+    for bad in ["7475", "1.2.3:80", "1.2.3.4:0", "1.2.3.400:80", "a.b.c.d:80"] {
+        let r: Result<(u32, u16), transfusarr.Oops> = try transfusarr.parse_listen(bad)
+        assert r is .Err(_)
+    }
+}

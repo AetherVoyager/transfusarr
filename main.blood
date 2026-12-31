@@ -1,0 +1,478 @@
+/// transfusarr: grab new releases, seed them until the tracker's rule is met, remove them, repeat.
+namespace transfusarr
+
+priv const STATE: str = "state.json"
+priv const HEALTH: str = "health.json"
+
+priv fn stamp() -> str needs { std.sys.Clock } {
+    let whole = std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000
+    std.time.format_rfc3339(std.time.Timestamp { ns: whole })
+}
+
+priv fn drop_first<T>(mut v: Vec<T>) {
+    try { let _ = v.remove(0)? } catch { _ => {} }
+}
+
+pub fn note(mut s: State, line: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let full = "${stamp()} $line"
+    say(full)
+    s.log.push(full)
+    if s.log.len() > 200 { drop_first(mut s.log) }
+}
+
+/// A damaged state file stops the program: starting empty would forget what was grabbed.
+priv fn load_state() -> State needs { std.sys.Fs } fails { Oops } {
+    let found = std.sys.Fs.exists(STATE) catch { _ => fail Oops { why: "cannot look for $STATE" } }
+    if !found { return State {} }
+    let text = std.sys.Fs.read_text(STATE) catch { _ => fail Oops { why: "cannot read $STATE" } }
+    std.json.decode<State>(text) catch { _ => fail Oops { why: "$STATE is damaged" } }
+}
+
+priv fn save(s: State) needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.write_atomic(STATE, std.json.encode(s)) catch { _ => fail Oops { why: "cannot write $STATE" } }
+}
+
+/// Position of the tracker's seen-list, or None on first sight.
+pub fn seen_at(s: State, tracker: str) -> Option<u64> {
+    for i in 0..s.seen.len() { if s.seen[i].tracker == tracker { return .Some(i) } }
+    .None
+}
+
+pub fn mark_seen(mut s: State, at: u64, id: str) {
+    s.seen[at].ids.push(id.clone())
+    if s.seen[at].ids.len() > 1000 { drop_first(mut s.seen[at].ids) }
+}
+
+pub fn grabs_since(s: State, tracker: str, from: u64) -> u64 {
+    let n: u64 = 0
+    for g in s.grabs { if g.tracker == tracker && g.at >= from { n += 1 } }
+    n
+}
+
+priv fn times_told(s: State, key: str) -> u64 {
+    let n: u64 = 0
+    for k in s.told { if k == key { n += 1 } }
+    n
+}
+
+priv fn tell(mut s: State, key: str) {
+    s.told.push(key.clone())
+    if s.told.len() > 2000 { drop_first(mut s.told) }
+}
+
+/// Bytes still to arrive: what qBittorrent has left, plus grabs from the last 10 minutes it may not list yet.
+pub fn pending(s: State, held: Vec<Held>, now: u64) -> u64 {
+    let n: u64 = 0
+    for h in held { n += h.left }
+    for g in s.grabs { if g.live && g.at + 600 > now { n += g.size } }
+    n
+}
+
+/// Adds a line to the Releases page, and to the log.
+priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, now: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let extra = if why.is_empty() { "" } else { ": $why" }
+    note(mut s, "$t: $status ${i.name} (${gb(i.size)}, $via)$extra")
+    if status == "skipped" { s.skipped += 1 }
+    if status == "grabbed" { s.grabbed += 1 }
+    if status == "failed" { s.failed += 1 }
+    if status == "removed" { s.removed += 1 }
+    s.rels.push(Rel { at: now, tracker: t.clone(), name: i.name.clone(), size: i.size, status: status.clone(), why: why.clone(), via: via.clone(), id: i.id.clone() })
+    if s.rels.len() > 500 { drop_first(mut s.rels) }
+}
+
+/// Decides on one new release and, when `grab` is on, takes it. `at` is the tracker's seen-list.
+priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, u: Option<Usage>, held: Vec<Held>, sid: str, i: Item, via: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
+    let now = now_s()
+    let from = if now > 86_400 { now - 86_400 } else { 0 }
+    if wants(t, i, grabs_since(s, t.name, from)) is .No { why } {
+        record(mut s, t.name, i, "skipped", why, via, now)
+        mark_seen(mut s, at, i.id)
+        return
+    }
+    if has_room(u, c.limits, pending(s, held, now), i.size, now) is .No { why } {
+        // Stays unseen: it is taken later if room appears while still listed.
+        let key = "room ${t.name} ${i.id}"
+        if times_told(s, key) == 0 { record(mut s, t.name, i, "waiting", why, via, now); tell(mut s, key) }
+        return
+    }
+    if c.grab {
+        let done: Result<(), Oops> = try {
+            let file = torrent_file(i)?
+            add(c.qbit, sid, file, t.name)?
+        }
+        if done is .Err(e) {
+            let key = "fail ${t.name} ${i.id}"
+            tell(mut s, key)
+            record(mut s, t.name, i, "failed", e.why, via, now)
+            if times_told(s, key) >= 3 { mark_seen(mut s, at, i.id) }
+            return
+        }
+        record(mut s, t.name, i, "grabbed", "", via, now)
+    } else {
+        record(mut s, t.name, i, "matched", "grabbing is off", via, now)
+    }
+    mark_seen(mut s, at, i.id)
+    s.grabs.push(Grab { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size, live: c.grab })
+    if s.grabs.len() > 1000 { drop_first(mut s.grabs) }
+    save(s)?
+}
+
+priv fn poll(c: Config, t: Tracker, mut s: State, u: Option<Usage>, held: Vec<Held>, sid: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
+    let items = latest(t)?
+    let .Some(at) = seen_at(s, t.name) else {
+        // First sight: these are old releases, so remember them without grabbing.
+        let ids: Vec<str> = []
+        for i in items { ids.push(i.id.clone()) }
+        note(mut s, "${t.name}: watching; ${ids.len()} existing releases skipped")
+        s.seen.push(Seen { tracker: t.name.clone(), ids: ids })
+        save(s)?
+        return
+    }
+    for i in items {
+        if s.seen[at].ids.contains(i.id) { continue }
+        consider(c, t, mut s, at, u, held, sid, i, "list")?
+    }
+}
+
+/// An announce is only a hint: the tracker itself is asked for the size, freeleech and link.
+priv fn hear(c: Config, a: Ann, mut s: State, u: Option<Usage>, held: Vec<Held>, sid: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
+    for t in c.trackers {
+        if t.name != a.tracker || !t.enabled { continue }
+        let .Some(at) = seen_at(s, t.name) else { return }
+        if s.seen[at].ids.contains(a.id) { return }
+        // Clear misses are settled here, without bothering the tracker.
+        let hint = Item { id: a.id.clone(), name: a.name.clone(), size: a.size, free: a.free, link: "${t.url}/" }
+        let i = if a.size > 0 && wants(t, hint, 0) is .No { hint.clone() } else { release(t, a.id)? }
+        if i.id != a.id { fail Oops { why: "${t.name}: tracker returned another release" } }
+        consider(c, t, mut s, at, u, held, sid, i, "announce")?
+        let ms = std.sys.Clock.wall().ns / 1_000_000 - a.at_ms.to_i64()
+        if a.at_ms > 0 && ms >= 0 { note(mut s, "${t.name}: handled $ms ms after the announce") }
+        return
+    }
+}
+
+priv fn as_item(h: Held) -> Item { Item { id: "", name: h.name.clone(), size: h.size, free: false, link: "" } }
+
+/// Deletes one of transfusarr's torrents with its files, and remembers what it earned.
+priv fn drop_torrent(c: Config, mut s: State, h: Held, sid: str, why: str, via: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
+    if !is_ours(h) { fail Oops { why: "not added by transfusarr" } }
+    delete(c.qbit, sid, h.hash)?
+    record(mut s, h.category, as_item(h), "removed", why, via, now_s())
+    if h.left == 0 { s.done.push(Done { name: h.name.clone(), size: h.size, uploaded: h.uploaded, seeded_s: h.seeded_s }) }
+    if s.done.len() > 2000 { drop_first(mut s.done) }
+}
+
+/// Removes what has done its duty, and downloads that are dead.
+priv fn clean(c: Config, mut s: State, held: Vec<Held>, sid: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
+    for h in held {
+        if s.keep.contains(h.hash) { continue }
+        for t in c.trackers {
+            if h.category != t.name { continue }
+            let idle = idle_h(s.watch, h.hash, now_s())
+            let why = match may_remove(t, h) {
+                .Yes { why } => why,
+                .No { why: _ } => if may_drop(h, idle) { "no progress for $idle h" } else { "" },
+            }
+            if why.is_empty() { break }
+            if c.remove { drop_torrent(c, mut s, h, sid, why, "rule")? } else {
+                let key = "due ${h.hash}"
+                if times_told(s, key) == 0 { record(mut s, t.name, as_item(h), "due", "$why; removing is off", "rule", now_s()); tell(mut s, key) }
+            }
+            break
+        }
+    }
+}
+
+/// Slows transfusarr's uploads when the plan's limit comes near, and lets go afterwards.
+/// Without fresh numbers nothing changes.
+priv fn steer(c: Config, mut s: State, u: Option<Usage>, uploaded: u64, held: Vec<Held>, sid: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
+    let .Some(x) = u else { return }
+    if now_s() > x.at + c.limits.stale_min * 60 { return }
+    match brake(c.limits, uploaded, s.braked) {
+        .Some(rate) => {
+            let each = share(rate, held.len())
+            let off: Vec<str> = []
+            for h in held { if is_off(h.up_limit, each) { off.push(h.hash.clone()) } }
+            limit_upload(c.qbit, sid, off, each)?
+            if !s.braked { s.braked = true; note(mut s, "upload brake on: ${gb(uploaded)} of ${c.limits.cap_30d_gb} GB used") }
+        },
+        .None => {
+            if !s.braked { return }
+            let on: Vec<str> = []
+            for h in held { if h.up_limit > 0 { on.push(h.hash.clone()) } }
+            limit_upload(c.qbit, sid, on, 0)?
+            s.braked = false
+            note(mut s, "upload brake off: ${gb(uploaded)} used")
+        },
+    }
+}
+
+priv fn find_tracker(c: Config, name: str) -> Tracker fails { Oops } {
+    for t in c.trackers { if t.name == name { return t.clone() } }
+    fail Oops { why: "no such tracker" }
+}
+
+/// One button from the page. The user's word replaces the filter and the switches, not the disk and upload limits.
+priv fn obey(c: Config, cmd: Cmd, mut s: State, u: Option<Usage>, held: Vec<Held>, sid: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
+    match cmd {
+        .Keep { hash, on } => {
+            s.keep.retain({ k => k != hash })
+            if on { s.keep.push(hash.clone()) }
+        },
+        .Drop { hash } => {
+            for h in held { if h.hash == hash { drop_torrent(c, mut s, h, sid, "removed by you", "you")?; return } }
+            fail Oops { why: "that torrent is no longer there" }
+        },
+        .Grab { tracker, id } => {
+            let t = find_tracker(c, tracker)?
+            for g in s.grabs { if g.live && g.tracker == t.name && g.id == id { fail Oops { why: "already grabbed" } } }
+            let i = release(t, id)?
+            if i.id != id || !i.link.starts_with("${t.url}/") { fail Oops { why: "the tracker returned another release" } }
+            let now = now_s()
+            if has_room(u, c.limits, pending(s, held, now), i.size, now) is .No { why } { fail Oops { why: why } }
+            add(c.qbit, sid, torrent_file(i)?, t.name)?
+            record(mut s, t.name, i, "grabbed", "chosen by you", "you", now)
+            if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
+            s.grabs.push(Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
+            save(s)?
+        },
+        .TestClient | .TestTracker { name: _ } => {},
+    }
+}
+
+priv fn show_result(hub: std.sync.Shared<std.sync.Mutex<Live>>, text: str) needs { std.sys.Clock } {
+    let t = now_s()
+    std.sync.Shared.with_mutex(hub, { mut l => l.result = text.clone(); l.result_at = t })
+}
+
+/// Connection tests. A login qBittorrent already refused is not tried again.
+priv fn try_out(c: Config, cmd: Cmd, refused: str) -> str needs { http.Client } {
+    match cmd {
+        .TestTracker { name } => {
+            let r: Result<u64, Oops> = try { latest(find_tracker(c, name)?)?.len() }
+            match r { .Ok(n) => "$name works: $n releases listed.", .Err(e) => "$name failed: ${e.why}." }
+        },
+        .TestClient => {
+            if c.qbit.pass.is_empty() { return "qBittorrent failed: the password is not set." }
+            if who(c) == refused { return "qBittorrent failed: it refused this login. Correct it first." }
+            let r: Result<u64, Oops> = try { held(c.qbit, login(c.qbit)?)?.len() }
+            match r { .Ok(n) => "qBittorrent works: $n torrents from transfusarr.", .Err(e) => "qBittorrent failed: ${e.why}." }
+        },
+        _ => "",
+    }
+}
+
+priv fn who(c: Config) -> str { "${c.qbit.url} ${c.qbit.user} ${c.qbit.pass}" }
+
+/// A tracker's trouble, kept until its next check so that reports do not flicker.
+priv struct Issue { name: str, why: str, times: u64 }
+
+priv fn settle(mut v: Vec<Issue>, name: str, why: str) {
+    let times: u64 = 0
+    for x in v { if x.name == name { times = x.times } }
+    v.retain({ x => x.name != name })
+    if !why.is_empty() { v.push(Issue { name: name.clone(), why: why.clone(), times: times + 1 }) }
+}
+
+priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    // As the seedbox reported it, and with the meter added.
+    let reported: Option<Usage> = .None
+    let usage: Option<Usage> = .None
+    let usage_next: u64 = 0
+    let meter = Meter {}
+    let polled: Vec<(str, u64)> = []
+    let issues: Vec<Issue> = []
+    let last_problem = ""
+    let sid = ""
+    // The login qBittorrent refused. It bans an address after a few failures, so never retry the same one.
+    let refused = ""
+    let started = now_s()
+    while true {
+        let held_now: Vec<Held> = []
+        let problem = ""
+        let ready = true
+        let cfg = Config { qbit: Qbit {}, limits: Limits {} }
+        let (inbox, todo, room, room_ok) = std.sync.Shared.with_mutex(hub, { mut l =>
+            let got = (l.inbox.clone(), l.todo.clone(), l.room.clone(), l.room_ok)
+            l.inbox = []
+            l.todo = []
+            got
+        })
+        let obeyed = false
+        let round: Result<(), Oops> = try {
+            cfg = load_config()?
+            for d in todo { if d is .TestClient || d is .TestTracker { show_result(hub, try_out(cfg, d, refused)) } }
+            let now = now_s()
+            // Announces go first, so fresh numbers are fetched before only when there are none at all.
+            if !cfg.usage_ssh.is_empty() && now >= usage_next && (reported is .None || inbox.is_empty()) {
+                usage_next = now + 120
+                let got: Result<Usage, Oops> = try seedbox_usage(cfg.usage_ssh, now)
+                match got { .Ok(x) => { reported = .Some(x); settle(mut issues, "seedbox", "") }, .Err(e) => settle(mut issues, "seedbox", e.why) }
+            }
+            if cfg.qbit.pass.is_empty() { ready = cfg.grab || cfg.remove; fail Oops { why: "the qBittorrent password is not set (Settings)" } }
+            if who(cfg) == refused { fail Oops { why: "qBittorrent refused the login; correct it in Settings" } }
+            if sid.is_empty() {
+                let got: Result<str, Oops> = try login(cfg.qbit)
+                match got {
+                    .Ok(v) => { sid = v },
+                    .Err(e) => {
+                        if e.why == LOGIN_REFUSED { refused = who(cfg) }
+                        fail Oops { why: e.why.clone() }
+                    },
+                }
+            }
+            let listed: Result<Vec<Held>, Oops> = try held(cfg.qbit, sid)
+            match listed {
+                .Ok(v) => { held_now = v },
+                .Err(e) => { sid = ""; fail Oops { why: e.why.clone() } },
+            }
+            if cfg.usage_ssh.is_empty() && now >= usage_next {
+                usage_next = now + 60
+                let (free, all_time) = client_numbers(cfg.qbit, sid)?
+                reported = .Some(Usage { at: now, used: 0, quota: free, upload: add_upload(mut s, all_time, now / 86_400) })
+            }
+            if reported is .Some(x) {
+                count(mut meter, x.upload, held_now)
+                // Decisions use the metered figure, which is never lower than the seedbox's own.
+                usage = .Some(Usage { upload: total(meter), ..x })
+            }
+            s.watch = watch(s.watch, held_now, now)
+            obeyed = true
+            for d in todo {
+                let r: Result<(), Oops> = try obey(cfg, d, mut s, usage, held_now, sid)
+                match r {
+                    .Err(e) => { note(mut s, "your request failed: ${e.why}"); show_result(hub, "Not done: ${e.why}.") },
+                    .Ok(_) => if d is .Drop || d is .Grab { show_result(hub, "Done.") },
+                }
+            }
+            for a in inbox {
+                let r: Result<(), Oops> = try hear(cfg, a, mut s, usage, held_now, sid)
+                if r is .Err(e) { note(mut s, "${a.tracker}: announce of ${a.name}: ${e.why}") }
+            }
+            steer(cfg, mut s, usage, total(meter), held_now, sid)?
+            clean(cfg, mut s, held_now, sid)?
+            for t in cfg.trackers {
+                if !t.enabled { settle(mut issues, t.name, ""); continue }
+                let due = true
+                for i in 0..polled.len() { if polled[i].0 == t.name { due = now >= polled[i].1 + t.poll_s } }
+                if !due { continue }
+                polled.retain({ p => p.0 != t.name })
+                polled.push((t.name.clone(), now))
+                // One tracker being down must not stop the others.
+                let r: Result<(), Oops> = try poll(cfg, t, mut s, usage, held_now, sid)
+                match r { .Ok(_) => settle(mut issues, t.name, ""), .Err(e) => settle(mut issues, t.name, e.why) }
+            }
+        }
+        if round is .Err(e) { problem = e.why.clone() }
+        if !obeyed {
+            for d in todo { if !(d is .TestClient) && !(d is .TestTracker) { show_result(hub, "Not done: $problem."); note(mut s, "your request was not done: $problem"); break } }
+        }
+        let shown = problem.clone()
+        for x in issues { if shown.is_empty() { shown = "${x.name}: ${x.why}" } }
+        if shown != last_problem {
+            if shown.is_empty() { note(mut s, "problem cleared") } else { note(mut s, "problem: $shown") }
+            last_problem = shown.clone()
+        }
+        let saved: Result<(), Oops> = try save(s)
+        // Without saved state the same release could be taken twice, so stop; systemd starts it again.
+        if saved is .Err(e) { say(e.why); assert false }
+        let t = now_s()
+        // servmon hears of a tracker only after three failures in a row.
+        let lasting: Vec<str> = []
+        for x in issues { if x.times >= 3 { lasting.push("${x.name}: ${x.why}") } }
+        let stuck: u64 = 0
+        for h in held_now { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
+        let report = health(Facts {
+            ready: ready, problem: problem.clone(), issues: lasting,
+            room: if cfg.matrix.enabled { room } else { "off" },
+            room_idle_s: t - std.num.min<u64>(t, std.num.max<u64>(room_ok, started)),
+            stuck: stuck, braked: s.braked, uploaded: total(meter), cap_gb: cfg.limits.cap_30d_gb, torrents: held_now.len(),
+        }, t)
+        std.sys.Fs.write_atomic(HEALTH, std.json.encode(report)) catch { _ => {} }
+        std.sync.Shared.with_mutex(hub, { mut l =>
+            l.at = t
+            l.problem = shown.clone()
+            l.usage = if usage is .Some { usage } else { reported }
+            l.held = held_now.clone()
+            l.state = s.clone()
+        })
+        for _ in 0..40 {
+            nap(250)
+            if std.sync.Shared.with_mutex(hub, { l => !l.inbox.is_empty() || !l.todo.is_empty() }) { break }
+        }
+    }
+}
+
+/// `transfusarr health`: one line and an exit code, as servmon's custom checks expect.
+priv fn report_health() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(HEALTH) catch { _ => { say("transfusarr has never reported"); return 2 } }
+    let h = std.json.decode<Health>(text) catch { _ => { say("transfusarr's report is damaged"); return 2 } }
+    let (level, msg) = judge(h, now_s())
+    say(msg)
+    level
+}
+
+/// `--listen 0.0.0.0:7475`; without it only this machine can connect.
+pub fn parse_listen(text: str) -> (u32, u16) fails { Oops } {
+    let parts = text.split(":")
+    if parts.len() != 2 { fail Oops { why: "--listen needs an address and a port, such as 0.0.0.0:7475" } }
+    let bits: u32 = 0
+    let n: u64 = 0
+    for p in parts[0].split(".") {
+        let b = std.num.parse_u64(p) catch { _ => fail Oops { why: "--listen: not an IPv4 address" } }
+        if b > 255 { fail Oops { why: "--listen: not an IPv4 address" } }
+        bits = bits * 256 + b.to_u32()
+        n += 1
+    }
+    let port = std.num.parse_u64(parts[1]) catch { _ => fail Oops { why: "--listen: not a port" } }
+    if n != 4 || port == 0 || port > 65_535 { fail Oops { why: "--listen needs an address and a port, such as 0.0.0.0:7475" } }
+    (bits, port.to_u16())
+}
+
+/// The one C call of our own.
+priv shareable extern service Posix {
+    fn umask(mask: u32) -> u32 = "umask"
+}
+
+pub fn main() -> u8 {
+    provide { Posix, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.openssl.Sys, tls.openssl.Live, crypto.openssl.Sys, crypto.openssl.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        // Everything it writes holds secrets or habits: only its own user may read it.
+        let _ = Posix.umask(0o077)
+        let args = std.os.args()
+        if args.contains("health") { return report_health() }
+        if args.contains("reset-login") {
+            std.sys.Fs.remove(ACCOUNT) catch { _ => { say("no login to reset here"); return 1 } }
+            say("Login removed. Restart Transfusarr and look in its log for a new setup code.")
+            return 0
+        }
+        let where = "127.0.0.1:7475"
+        for i in 0..args.len() { if args[i] == "--listen" && i + 1 < args.len() { where = args[i + 1].clone() } }
+        let (addr, port) = parse_listen(where) catch { e => { say(e.why); return 2 } }
+        let s = load_state() catch { e => { say(e.why); return 1 } }
+        let gate = Gate { account: load_account() catch { e => { say(e.why); return 1 } } }
+        if gate.account is .None {
+            gate.code = random_hex(6) catch { e => { say(e.why); return 1 } }
+            say("First start. Open the page and enter this setup code: ${gate.code}")
+        }
+        let hub: std.sync.Shared<std.sync.Mutex<Live>> = std.sync.Shared.new_mutex<Live>(Live { state: s.clone(), gate: gate })
+        defer std.sync.Shared.release_mutex(move hub)
+        scope {
+            let a = fork { run_engine(hub, s.clone()) }
+            let b = fork { listen_forever(hub) }
+            provide { Web(hub) } {
+                let options = http.ServeOptions { addr: addr, max_conns: 200, config: http.Config { max_body: 65_536 } }
+                http.serve_with(port, options, |_ms: u64| -> http.TickAction { http.TickAction.Continue }) catch { _ => { say("cannot listen on $where"); assert false } }
+            }
+            a.join_ok()
+            b.join_ok()
+        }
+    }
+    0
+}

@@ -1,0 +1,111 @@
+/// The announce thread: signs in, stays in the room, and hands announces to the engine.
+namespace transfusarr
+
+priv fn load_signin() -> Option<Signin> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(SIGNIN) catch { _ => return .None }
+    let s: Option<Signin> = try std.json.decode<Signin>(text)
+    s
+}
+
+priv fn save_signin(s: Signin) needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.write_atomic(SIGNIN, std.json.encode(s)) catch { _ => fail Oops { why: "cannot save the Matrix sign-in" } }
+}
+
+priv fn set_room(hub: std.sync.Shared<std.sync.Mutex<Live>>, room: str, problem: str) {
+    std.sync.Shared.with_mutex(hub, { mut l => l.room = room.clone(); l.room_problem = problem.clone() })
+}
+
+/// Shows the code on the page and waits for the user's approval.
+priv fn sign_in(hub: std.sync.Shared<std.sync.Mutex<Live>>, m: Matrix) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Oops } {
+    set_room(hub, "asking for a code", "")
+    let (meta, client_id, code) = start_signin(m, "TRANSFUSARR${std.sys.Clock.wall().ns / 1_000_000}")?
+    let link = if code.verification_uri_complete.is_empty() { code.verification_uri.clone() } else { code.verification_uri_complete.clone() }
+    if !is_safe_url(link) { fail Oops { why: "sign-in link is not https" } }
+    std.sync.Shared.with_mutex(hub, { mut l => l.room = "waiting for your approval"; l.code = code.user_code.clone(); l.link = link.clone() })
+    let until = now_s() + code.expires_in
+    let pause = std.num.max<u64>(code.interval, 1)
+    while now_s() < until {
+        nap((pause * 1000).to_i64())
+        let slow = false
+        let got = poll_signin(m, meta, client_id, code.device_code, now_s(), mut slow)?
+        if slow { pause += 5 }
+        if got is .Some(s) {
+            let full = Signin { user: whoami(s)?, ..s.clone() }
+            save_signin(full)?
+            say("Matrix: signed in")
+            return
+        }
+    }
+    fail Oops { why: "the code expired; start again" }
+}
+
+pub fn listen_forever(hub: std.sync.Shared<std.sync.Mutex<Live>>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let room_name = ""
+    let room_id = ""
+    let since = ""
+    let wait: i64 = 2000
+    // A sign-in the server no longer accepts: do nothing until the user signs in again.
+    let dead = false
+    let last = ""
+    while true {
+        let (signin, signout) = std.sync.Shared.with_mutex(hub, { mut l =>
+            let both = (l.want_signin, l.want_signout)
+            l.want_signin = false
+            l.want_signout = false
+            both
+        })
+        let cfg = load_config() catch { _ => { nap(2000); continue } }
+        let m = cfg.matrix.clone()
+        if signout { std.sys.Fs.remove(SIGNIN) catch { _ => {} }; since = ""; room_id = "" }
+        if signin {
+            let r: Result<(), Oops> = try sign_in(hub, m)
+            std.sync.Shared.with_mutex(hub, { mut l => l.code = ""; l.link = "" })
+            dead = false
+            since = ""
+            room_id = ""
+            if r is .Err(e) { say("Matrix: ${e.why}"); set_room(hub, "not signed in", e.why); dead = true; continue }
+        }
+        if !m.enabled { set_room(hub, "off", ""); nap(1000); continue }
+        if dead { nap(1000); continue }
+        let .Some(s) = load_signin() else { set_room(hub, "not signed in", ""); nap(1000); continue }
+        if s.homeserver != m.homeserver { set_room(hub, "not signed in", "signed in to another Matrix server"); nap(1000); continue }
+        if room_name != m.room { room_name = m.room.clone(); room_id = ""; since = "" }
+        let step: Result<(), Oops> = try {
+            if s.expires != 0 && now_s() + 60 >= s.expires { s = renew(s, now_s())?; save_signin(s)? }
+            if room_id.is_empty() { set_room(hub, "connecting", ""); room_id = join(s, m.room)? }
+            let reply = listen(s, room_id, since)?
+            if !since.is_empty() {
+                let news = announces(m, room_id, reply)
+                if !news.is_empty() {
+                    let t = now_s()
+                    std.sync.Shared.with_mutex(hub, { mut l =>
+                        l.heard = t
+                        l.heard_count += news.len()
+                        for a in news { if l.inbox.len() < 500 { l.inbox.push(a.clone()) } }
+                    })
+                }
+            }
+            since = reply.next_batch.clone()
+        }
+        match step {
+            .Ok(_) => {
+                if last != "ok" { say("Matrix: listening in ${m.room}"); last = "ok" }
+                set_room(hub, "listening", "")
+                let t = now_s()
+                std.sync.Shared.with_mutex(hub, { mut l => l.room_ok = t })
+                wait = 2000
+            },
+            .Err(e) => {
+                let why = e.why.clone()
+                if why == TOKEN_REJECTED {
+                    let again: Result<(), Oops> = try { let fresh = renew(s, now_s())?; save_signin(fresh)? }
+                    match again { .Ok(_) => { nap(1000); continue }, .Err(x) => { why = x.why.clone() } }
+                }
+                if why == SIGNED_OUT { dead = true }
+                if why != last { say("Matrix: $why"); last = why.clone() }
+                set_room(hub, if dead { "not signed in" } else { "reconnecting" }, why)
+                if !dead { nap(wait); wait = std.num.min<i64>(wait * 2, 60_000) }
+            },
+        }
+    }
+}

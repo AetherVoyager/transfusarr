@@ -1,0 +1,52 @@
+namespace transfusarr.announce_tests
+
+priv const LINE: str = "[Demo] [NEW] An anonymous user has uploaded Sintel 2010 1080p WEB-DL DD+ 5.1 H.264-DEMO grab it now! [Category: Movie] [Type: WEB-DL] [Size: 9.4 GiB] [Freeleech: 0%] [DoubleUpload: No] [Internal: No] [PersonalRelease: No] [Link: https://tracker.example/torrents/4021]"
+
+priv fn room() -> transfusarr.Matrix {
+    transfusarr.Matrix { sender: "@bot:chat.example", label: "Demo", tracker: "demo" }
+}
+
+test "a full announce is read" {
+    let .Some(a) = transfusarr.parse_announce(room(), LINE, 5) else { assert false; return }
+    assert a.name == "Sintel 2010 1080p WEB-DL DD+ 5.1 H.264-DEMO"
+    assert a.id == "4021" && a.tracker == "demo" && !a.free && a.at_ms == 5
+    assert a.size > 10_093_000_000 && a.size < 10_094_000_000
+}
+
+test "freeleech and odd names" {
+    let line = "[Demo] [NEW] someone has uploaded Odd (Name) & Co <b> 2025 S02E04 grab it now!\n [Size: 700 MiB]\n[Freeleech: 100%] [Link: https://tracker.example/torrents/7]"
+    let .Some(a) = transfusarr.parse_announce(room(), line, 0) else { assert false; return }
+    assert a.free && a.id == "7" && a.name == "Odd (Name) & Co <b> 2025 S02E04"
+    assert a.size == 700 * 1_048_576
+}
+
+test "other lines are ignored" {
+    for bad in ["", "hello", "[Other] [NEW] x has uploaded y grab it now! [Link: https://a/torrents/1]", "[Demo] [NEW] x has uploaded y grab it now!", "[Demo] [NEW] x has uploaded y grab it now! [Link: https://a/torrents/1/../../x]", "[Demo] [NEW] x has uploaded y grab it now! [Link: https://a/torrents/]"] {
+        assert transfusarr.parse_announce(room(), bad, 0) is .None
+    }
+}
+
+test "only the announcer's own new messages in the room count" {
+    let body = std.json.encode<str>(LINE)
+    let msg = "\"content\":{\"msgtype\":\"m.text\",\"body\":$body}"
+    let ok = "{\"type\":\"m.room.message\",\"sender\":\"@bot:chat.example\",\"origin_server_ts\":9,\"event_id\":\"x\",\"unsigned\":{\"age\":1},$msg}"
+    let fake = "{\"type\":\"m.room.message\",\"sender\":\"@evil:x\",$msg}"
+    let edit = "{\"type\":\"m.room.message\",\"sender\":\"@bot:chat.example\",\"content\":{\"msgtype\":\"m.text\",\"body\":$body,\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"y\"}}}"
+    let gone = "{\"type\":\"m.room.message\",\"sender\":\"@bot:chat.example\",\"content\":{}}"
+    let text = "{\"next_batch\":\"s1\",\"rooms\":{\"join\":{\"!r:x\":{\"timeline\":{\"events\":[$ok,$fake,$edit,$gone],\"limited\":false}},\"!other:x\":{\"timeline\":{\"events\":[$ok]}}}}}"
+    let r = std.json.decode<transfusarr.SyncReply>(text)?
+    let got = transfusarr.announces(room(), "!r:x", r)
+    assert got.len() == 1 && got[0].at_ms == 9
+    assert transfusarr.announces(room(), "!r:x", std.json.decode<transfusarr.SyncReply>("{\"next_batch\":\"s2\"}")?).is_empty()
+}
+
+test "keys never go to plain http" {
+    assert transfusarr.is_safe_url("https://x") && transfusarr.is_safe_url("http://127.0.0.1:9/")
+    assert !transfusarr.is_safe_url("http://x") && !transfusarr.is_safe_url("http://127.0.0.1.evil.com/")
+    assert transfusarr.form([("a", "b c&d"), ("e", "")]) == "a=b%20c%26d&e="
+}
+
+test "a single release is read" {
+    let i = transfusarr.parse_one("{\"type\":\"torrent\",\"id\":\"7\",\"attributes\":{\"name\":\"A\",\"size\":5,\"freeleech\":\"100%\",\"download_link\":\"https://t/x\"}}")?
+    assert i.id == "7" && i.free
+}

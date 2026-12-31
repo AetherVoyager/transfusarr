@@ -1,0 +1,705 @@
+/// The web page, drawn on the server. One small script keeps it current.
+/// Saved secrets are never sent back to the browser.
+namespace transfusarr
+
+pub fn esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+pub fn gb(n: u64) -> str {
+    if n < GB { return "${n / 1_048_576} MB" }
+    let tenths = n / (GB / 10)
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+pub fn ago(at: u64, now: u64) -> str {
+    if at == 0 { return "never" }
+    let d = if now > at { now - at } else { 0 }
+    if d < 60 { return "$d s ago" }
+    if d < 3600 { return "${d / 60} min ago" }
+    if d < 172_800 { return "${d / 3600} h ago" }
+    "${d / 86_400} days ago"
+}
+
+pub fn ratio(pct: u64) -> str {
+    let r = pct % 100
+    if r < 10 { "${pct / 100}.0$r" } else { "${pct / 100}.$r" }
+}
+
+pub fn join_words(v: Vec<str>) -> str {
+    let s = ""
+    for w in v { if !s.is_empty() { s.push(", ") }; s.push(w) }
+    s
+}
+
+pub fn split_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in s.split(",") { let t = w.trim(); if !t.is_empty() { out.push(t.clone()) } }
+    out
+}
+
+priv const ASSETS: str = "/usr/local/share/transfusarr/"
+pub const VERSION: str = "0.1.0"
+
+/// The rough edge of the red ink, as on blood-lang.org.
+priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
+
+priv fn icon(name: str) -> str { "<svg class='i' aria-hidden='true'><use href='/assets/icons.svg#$name'/></svg>" }
+
+/// Headers for every page: nothing may load from, be framed by or be sent to another site.
+priv fn page(status: u16, move h: str) -> http.Response {
+    http.Response.text(status, move h).with_content_type("text/html; charset=utf-8")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "same-origin")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn head(title: str) -> str {
+    "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='theme-color' content='#0a0a0a'><title>${esc(title)} - Transfusarr</title><link rel='icon' href='/assets/logo.svg' type='image/svg+xml'><link rel='preload' href='/assets/openmono-regular-latin.woff2' as='font' type='font/woff2' crossorigin><link rel='stylesheet' href='/assets/app.css?v=$VERSION'>"
+}
+
+priv fn notice(kind: str, text: str) -> str {
+    let i = if kind == "good" { "<span class='ok'>${icon("ok")}</span>" } else { icon("alert") }
+    "<div class='note $kind' role='status'>$i<p>$text</p></div>"
+}
+
+/// `live`: seconds between updates of the page's content; 0 = it stays as it is.
+priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Response {
+    let h = head(title)
+    let every = ""
+    if live > 0 {
+        every = " data-live='$live'"
+        h.push("<script src='/assets/app.js?v=$VERSION' defer></script><noscript><meta http-equiv='refresh' content='${live + 10}'></noscript>")
+    }
+    h.push("</head><body>$INK<header><div class='wrap'><a class='logo' href='/'><img src='/assets/logo.svg' alt=''>Transfusarr</a><nav aria-label='Pages'>")
+    for n in [("Dashboard", "/", "dashboard"), ("Releases", "/releases", "releases"), ("Filters", "/filters", "filters"), ("Stats", "/stats", "stats"), ("Settings", "/settings", "settings"), ("Log", "/logs", "log")] {
+        let on = if n.0 == tab { " class='on' aria-current='page'" } else { "" }
+        h.push("<a href='${n.1}'$on>${icon(n.2)}${n.0}</a>")
+    }
+    h.push("</nav><form method='post' action='/logout'><button class='quiet small' title='Sign out'>${icon("out")}Sign out</button></form></div></header><main class='wrap'$every><h1>${esc(title)}</h1>")
+    if !l.result.is_empty() { h.push(notice("", esc(l.result))) }
+    if !l.problem.is_empty() { h.push(notice("bad", esc(l.problem))) }
+    h.push(body)
+    h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.</footer></body></html>")
+    page(200, move h)
+}
+
+/// The sign-in and first-start pages.
+priv fn door(status: u16, first: bool, wrong: str) -> http.Response {
+    let h = head(if first { "Create your login" } else { "Sign in" })
+    h.push("</head><body class='door'>$INK<main><a class='logo' href='/'><img src='/assets/logo.svg' alt=''>Transfusarr</a>")
+    if first {
+        h.push("<h1>Create your login</h1><p class='dim'>Transfusarr wrote a setup code to its log when it started. It proves that this server is yours.</p>")
+    } else { h.push("<h1>Sign in</h1>") }
+    if !wrong.is_empty() { h.push(notice("bad", esc(wrong))) }
+    let to = if first { "/setup" } else { "/login" }
+    let how = if first { "new-password" } else { "current-password" }
+    h.push("<form method='post' action='$to'><div class='fields'>")
+    if first { h.push("<label>Setup code<input name='code' required autocomplete='off' autofocus></label>") }
+    let auto = if first { "" } else { " autofocus" }
+    h.push("<label>User name<input name='user' required maxlength='64' autocomplete='username'$auto></label><label>Password<input name='pass' type='password' required maxlength='256' autocomplete='$how'></label>")
+    if first { h.push("<label>Password again<input name='again' type='password' required maxlength='256' autocomplete='new-password'><small>At least 10 characters</small></label>") }
+    let word = if first { "Create login" } else { "Sign in" }
+    h.push("</div><button>$word</button></form></main></body></html>")
+    page(status, move h)
+}
+
+priv fn grab_button(r: Rel) -> str {
+    if r.id.is_empty() || (r.status != "skipped" && r.status != "waiting" && r.status != "matched" && r.status != "failed") { return "" }
+    "<form method='post' action='/releases/grab'><input type='hidden' name='tracker' value='${esc(r.tracker)}'><input type='hidden' name='id' value='${esc(r.id)}'><button class='quiet small'>Grab anyway</button></form>"
+}
+
+priv fn heard_from(via: str) -> str {
+    match via { "announce" => "announced", "list" => "found in the list", "you" => "your request", "rule" => "by its rule", _ => esc(via) }
+}
+
+priv fn release_rows(rels: Vec<Rel>, only: str, most: u64, now: u64) -> str {
+    let h = "<ul class='rows'>"
+    let shown: u64 = 0
+    let n = rels.len()
+    for k in 0..n {
+        let r = rels[n - 1 - k].clone()
+        if shown >= most { break }
+        if !only.is_empty() && r.status != only { continue }
+        shown += 1
+        let why = if r.why.is_empty() { "" } else { "<span>${esc(r.why)}</span>" }
+        h.push("<li data-key='${r.at}-${esc(r.tracker)}-${esc(r.name)}-${esc(r.status)}'><div><div class='name'>${esc(r.name)}</div><div class='meta'><span>${ago(r.at, now)}</span><span>${gb(r.size)}</span><span>${esc(r.tracker)}</span><span>${heard_from(r.via)}</span>$why</div></div><div class='side'>${grab_button(r)}<span class='stamp ${esc(r.status)}'>${esc(r.status)}</span></div></li>")
+    }
+    if shown == 0 { return "<p class='dim'>Nothing yet. Releases show up here as soon as a tracker is on.</p>" }
+    h.push("</ul>")
+    h
+}
+
+/// "0.42" for the page's CSS.
+pub fn part(now: u64, whole: u64) -> str {
+    if whole == 0 { return "1" }
+    let pct = if now >= whole { 100 } else { now / (whole / 100 + 1) }
+    if pct >= 100 { "1" } else if pct < 10 { "0.0$pct" } else { "0.$pct" }
+}
+
+priv fn state_words(state: str) -> str {
+    match state {
+        "uploading" | "forcedUP" => "seeding",
+        "stalledUP" => "seeding, nobody downloading",
+        "queuedUP" | "queuedDL" => "queued",
+        "downloading" | "forcedDL" => "downloading",
+        "stalledDL" => "downloading, waiting for peers",
+        "metaDL" | "forcedMetaDL" => "fetching details",
+        "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => "paused in qBittorrent",
+        "checkingUP" | "checkingDL" | "checkingResumeData" => "checking files",
+        "missingFiles" => "files are missing",
+        _ => esc(state),
+    }
+}
+
+priv fn held_row(s: State, c: Option<Config>, t: Held, now: u64) -> str {
+    let need: u64 = 0
+    if c is .Some(x) { for k in x.trackers { if k.name == t.category { need = k.days * 86_400 + k.extra_h * 3600 } } }
+    let idle = idle_h(s.watch, t.hash, now)
+    let extra = if t.left > 0 && idle >= 1 { "<span class='warn'>no progress for $idle h</span>" } else if t.up_limit > 0 { "<span class='warn'>slowed</span>" } else { "" }
+    let kept = s.keep.contains(t.hash)
+    let (word, on, cls, tip) = if kept { ("Kept", "0", " on", "Let Transfusarr remove it again") } else { ("Keep", "1", "", "Never remove it automatically") }
+    let days = "${t.seeded_s / 86_400} d ${t.seeded_s % 86_400 / 3600} h"
+    let (fill, words) = if t.left > 0 { (part(t.size - std.num.min<u64>(t.left, t.size), t.size), "${gb(t.left)} to go") }
+        else if need == 0 { ("0", "seeded $days") }
+        else { (part(t.seeded_s, need), "seeded $days of ${need / 86_400} d ${need % 86_400 / 3600} h") }
+    let done = if t.left == 0 && need > 0 && t.seeded_s >= need { " done" } else { "" }
+    "<li data-key='${esc(t.hash)}'><div><div class='name'>${esc(t.name)}</div><div class='meta'><span>${gb(t.size)}</span><span>ratio ${ratio(ratio_pct(t))}</span><span>$words</span><span>${esc(t.category)}</span><span>${state_words(t.state)}</span>$extra</div></div><div class='side'><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip'>${icon("keep")}$word</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove'>${icon("remove")}Remove</a></div><div class='vein$done'><i data-flow='t-${esc(t.hash)}' style='--part:$fill'></i></div></li>"
+}
+
+/// The question before a removal, with what the user should know.
+priv fn remove_page(l: Live, c: Config, hash: str) -> str {
+    for h in l.held {
+        if h.hash != hash { continue }
+        let warn = "<p>Its tracker is no longer in the settings.</p>"
+        for t in c.trackers {
+            if t.name == h.category {
+                warn = if h.left > 0 { "<p class='warn'>It is not fully downloaded.</p>" }
+                    else if may_remove(t, h) is .Yes { "<p class='ok'>It has met its rule (${rule_words(t)}).</p>" }
+                    else { "<p class='bad'>It has not met its rule yet (${rule_words(t)}). Removing it now can earn you a hit-and-run warning.</p>" }
+            }
+        }
+        return "<div class='panel'><h2>${esc(h.name)}</h2><p>${gb(h.size)}, ratio ${ratio(ratio_pct(h))}, seeded ${h.seeded_s / 86_400} d ${h.seeded_s % 86_400 / 3600} h</p>$warn<p>The torrent and its files are deleted from the disk. This cannot be undone.</p><div class='row' style='margin-top:1.3rem'><form method='post' action='/torrent/remove'><input type='hidden' name='hash' value='${esc(h.hash)}'><button>${icon("remove")}Delete torrent and files</button></form><a href='/'>Cancel</a></div></div>"
+    }
+    "<p>That torrent is no longer there. <a href='/'>Back to the dashboard</a></p>"
+}
+
+/// Upload per hundredth of the size: 222 means 2.22 GB per GB.
+priv fn earned(size: u64, uploaded: u64) -> u64 { if size < 100 { 0 } else { uploaded / (size / 100) } }
+
+priv fn group_rows(title: str, g: Vec<Group>) -> str {
+    let best: u64 = 0
+    for x in g { let per = earned(x.size, x.uploaded); if per > best { best = per } }
+    let h = "<section><h2>$title</h2><ul class='rows'>"
+    for x in g {
+        let per = earned(x.size, x.uploaded)
+        let word = if x.n == 1 { "torrent" } else { "torrents" }
+        let fill = if best == 0 { "0" } else { part(per * 100, best * 100) }
+        h.push("<li><div><div class='name'>${esc(x.name)}</div><div class='meta'><span>${x.n} $word</span><span>${gb(x.size)} on disk</span><span>${gb(x.uploaded)} uploaded</span></div></div><div class='side'>${ratio(per)} GB per GB</div><div class='vein'><i style='--part:$fill'></i></div></li>")
+    }
+    h.push("</ul></section>")
+    h
+}
+
+priv fn stats(l: Live) -> str {
+    let sizes: Vec<Group> = []
+    let kinds: Vec<Group> = []
+    for d in l.state.done { tally(mut sizes, size_group(d.size), d.size, d.uploaded); tally(mut kinds, kind_group(d.name), d.size, d.uploaded) }
+    for h in l.held { if h.left == 0 { tally(mut sizes, size_group(h.size), h.size, h.uploaded); tally(mut kinds, kind_group(h.name), h.size, h.uploaded) } }
+    if sizes.is_empty() { return "<p>Nothing to compare yet. After a couple of weeks this page shows which sizes and resolutions earn the most upload.</p>" }
+    sizes.sort_by({ a, b => earned(b.size, b.uploaded).cmp(earned(a.size, a.uploaded)) })
+    kinds.sort_by({ a, b => earned(b.size, b.uploaded).cmp(earned(a.size, a.uploaded)) })
+    "<p class='dim' style='margin-bottom:2rem'>What each gigabyte of disk earned in upload, counting every finished torrent, also the ones already removed.</p>${group_rows("By size", sizes)}${group_rows("By resolution", kinds)}"
+}
+
+priv const DROP: str = "M100 6C84 58 12 104 12 170a88 80 0 0 0 176 0C188 104 116 58 100 6Z"
+
+priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
+    let cap: u64 = if c is .Some(x) { x.limits.cap_30d_gb } else { 0 }
+    let (up, disk): (u64, str) = if l.usage is .Some(u) {
+        (u.upload, if u.used == 0 { "${gb(u.quota)} free" } else { "${gb(u.used)} used of ${gb(u.quota)}" })
+    } else { (0, "not known yet") }
+    let of = if cap == 0 { "uploaded in the last 30 days" } else { "of $cap GB uploaded in the last 30 days" }
+    let slowed = if l.state.braked { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "" }
+    let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
+    let h = "<div class='pulse'><div class='vessel' aria-hidden='true'><svg viewBox='0 0 200 256'><defs><clipPath id='drop'><path d='$DROP'/></clipPath></defs><path class='glass' d='$DROP'/><g clip-path='url(#drop)'><g class='level' data-flow='upload' style='--fill:$fill'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/></g></g></svg></div><div><p class='figure'>${gb(up)}</p><p class='lead'>$of</p>$slowed<dl class='facts'><dt>Disk</dt><dd>$disk</dd><dt>Announces</dt>"
+    let room = if l.room == "listening" { "<span class='ok'>listening</span>, last one ${ago(l.heard, now)}" } else { "<span class='warn'>${esc(l.room)}</span>" }
+    h.push("<dd>$room</dd>")
+    if c is .Some(x) {
+        let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what it would take" }
+        let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
+        h.push("<dt>Grabbing</dt><dd>$g</dd><dt>Removing</dt><dd>$r</dd>")
+    }
+    h.push("</dl><ul class='counts'>")
+    for t in [("grabbed", l.state.grabbed), ("skipped", l.state.skipped), ("removed", l.state.removed), ("failed", l.state.failed)] {
+        h.push("<li><a href='/releases?status=${t.0}'><b>${t.1}</b> ${t.0}</a></li>")
+    }
+    h.push("</ul></div></div><section><h2>Seeding</h2>")
+    if l.held.is_empty() { h.push("<p class='dim'>Transfusarr has no torrents in qBittorrent yet.</p>") } else {
+        h.push("<ul class='rows'>")
+        for t in l.held { h.push(held_row(l.state, c, t, now)) }
+        h.push("</ul>")
+    }
+    h.push("</section><section><h2>Latest releases</h2>${release_rows(l.state.rels, "", 8, now)}</section>")
+    h
+}
+
+priv fn step(done: bool, text: str) -> str { if done { "<li><span class='ok'>${icon("ok")}</span> $text</li>" } else { "<li>$text</li>" } }
+
+/// What a new user still has to do, in order.
+priv fn first_steps(c: Config) -> str {
+    let on = false
+    for t in c.trackers { if t.enabled { on = true } }
+    if !c.qbit.pass.is_empty() && on { return "" }
+    "<section class='panel'><h2>Finish setting up</h2><ol>${step(!c.qbit.pass.is_empty(), "<a href='/settings?tab=client'>Connect qBittorrent</a>")}${step(!c.trackers.is_empty(), "<a href='/settings?tab=indexers'>Add your tracker</a>")}${step(on, "<a href='/filters'>Set its required seeding days</a>, then turn the tracker on")}</ol></section>"
+}
+
+priv fn input(label: str, name: str, kind: str, value: str, hint: str) -> str {
+    let small = if hint.is_empty() { "" } else { "<small>${esc(hint)}</small>" }
+    let auto = if kind == "password" { " autocomplete='new-password'" } else { "" }
+    let min = if kind == "number" { " min='0' inputmode='numeric'" } else { "" }
+    "<label>${esc(label)}<input name='$name' type='$kind' value='${esc(value)}'$auto$min>$small</label>"
+}
+
+priv fn check(label: str, name: str, on: bool, hint: str) -> str {
+    let c = if on { " checked" } else { "" }
+    "<label class='check'><input type='checkbox' role='switch' name='$name' value='1'$c><span>${esc(label)}<small>${esc(hint)}</small></span></label>"
+}
+
+priv fn filters(c: Config) -> str {
+    if c.trackers.is_empty() { return "<p>Filters belong to a tracker. <a href='/settings?tab=indexers'>Add your tracker</a> first.</p>" }
+    let h = "<ul class='rows'>"
+    for t in c.trackers {
+        let state = if t.enabled { "<span class='stamp listening'>on</span>" } else { "<span class='stamp'>off</span>" }
+        let free = if t.freeleech_only { "freeleech only" } else { "any download cost" }
+        h.push("<li><div><div class='name'><a href='/filters/${esc(t.name)}'>${esc(t.name)}</a></div><div class='meta'><span>${t.min_gb} to ${t.max_gb} GB</span><span>$free</span><span>up to ${t.max_per_day} a day</span><span>removed after: ${rule_words(t)}</span></div></div><div class='side'>$state</div></li>")
+    }
+    h.push("</ul>")
+    h
+}
+
+pub fn rule_words(t: Tracker) -> str {
+    if t.days == 0 { return "days not set" }
+    match t.rule {
+        "either" => "${t.days} days or ratio ${ratio(t.ratio_pct)}",
+        "both" => "${t.days} days and ratio ${ratio(t.ratio_pct)}",
+        _ => "${t.days} days",
+    }
+}
+
+priv fn filter_form(t: Tracker) -> str {
+    let h = "<form method='post' action='/filters/${esc(t.name)}'><div class='panel'><h2>What to grab</h2><div class='fields'>"
+    h.push(input("Smallest size (GB)", "min_gb", "number", "${t.min_gb}", ""))
+    h.push(input("Largest size (GB)", "max_gb", "number", "${t.max_gb}", ""))
+    h.push(input("Most grabs in 24 hours", "max_per_day", "number", "${t.max_per_day}", ""))
+    h.push(input("Name must contain", "must", "text", join_words(t.must), "Separate words with commas; all must match"))
+    h.push(input("Name must not contain", "never", "text", join_words(t.never), "Separate words with commas; any one skips it"))
+    h.push(check("Freeleech only", "freeleech_only", t.freeleech_only, "Skip releases that count against your download"))
+    h.push("</div></div><div class='panel'><h2>When to remove</h2><p class='dim'>Most UNIT3D sites warn you below the required days, whatever your ratio.</p><div class='fields'>")
+    h.push(input("Required seeding days", "days", "number", "${t.days}", "From the site's hit-and-run rule"))
+    h.push(input("Extra hours", "extra_h", "number", "${t.extra_h}", "Safety margin: the site's own count can run behind"))
+    h.push(input("Ratio", "ratio", "text", ratio(t.ratio_pct), "2.00 means uploaded twice its size"))
+    h.push("<label>Remove when<select name='rule'>")
+    for o in [("days", "The days are done"), ("either", "The days or the ratio are done"), ("both", "The days and the ratio are done")] {
+        let on = if o.0 == t.rule { " selected" } else { "" }
+        h.push("<option value='${o.0}'$on>${o.1}</option>")
+    }
+    h.push("</select></label></div></div><button>Save filter</button></form>")
+    h
+}
+
+priv fn settings(c: Config, l: Live, tab: str) -> str {
+    let h = "<div class='tabs'>"
+    for t in [("app", "General"), ("client", "qBittorrent"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account")] {
+        let on = if t.0 == tab || (tab.is_empty() && t.0 == "app") { " class='on' aria-current='page'" } else { "" }
+        h.push("<a href='/settings?tab=${t.0}'$on>${t.1}</a>")
+    }
+    h.push("</div>")
+    match tab {
+        "indexers" => {
+            for t in c.trackers {
+                let key = if t.token.is_empty() { "Not set. On the site: Settings, then API key" } else { "Saved. Leave empty to keep it" }
+                h.push("<div class='panel'><h2>${esc(t.name)}</h2><form method='post' action='/settings/tracker/${esc(t.name)}'><div class='fields'>")
+                h.push(input("Address", "url", "text", t.url, ""))
+                h.push(input("API token", "token", "password", "", key))
+                h.push(input("Check the list every (seconds)", "poll_s", "number", "${t.poll_s}", "Backup for missed announces"))
+                h.push(check("Use this tracker", "enabled", t.enabled, "Needs a token and the required days"))
+                h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/${esc(t.name)}'>Test saved settings</button><a href='/filters/${esc(t.name)}'>Edit filter</a></div></form></div>")
+            }
+            h.push("<form class='panel' method='post' action='/settings/add'><h2>Add a UNIT3D tracker</h2><div class='fields'>")
+            h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -"))
+            h.push(input("Address", "url", "text", "", "https://example.org"))
+            h.push("</div><button>Add tracker</button></form>")
+        },
+        "announce" => {
+            h.push("<div class='panel'><h2>Matrix announce room</h2>")
+            let cls = if l.room == "listening" { "ok" } else { "warn" }
+            h.push("<p>Status: <span class='$cls'>${esc(l.room)}</span></p>")
+            if !l.room_problem.is_empty() { h.push("<p class='bad'>${esc(l.room_problem)}</p>") }
+            if !l.code.is_empty() {
+                h.push("<p>Open the sign-in page, check that it shows this code, and approve:</p><p class='code'>${esc(l.code)}</p><p><a class='btn' href='${esc(l.link)}' target='_blank' rel='noreferrer'>Open the sign-in page</a></p>")
+            } else if c.matrix.enabled && l.room != "not signed in" {
+                h.push("<form method='post' action='/settings/signout' style='margin-top:1rem'><button class='quiet'>Disconnect Matrix</button></form>")
+            } else {
+                h.push("<p class='dim'>You approve Transfusarr in your own browser; it never sees your Matrix password.</p><form method='post' action='/settings/signin' style='margin-top:1rem'><button>Connect Matrix</button></form>")
+            }
+            h.push("</div><form class='panel' method='post' action='/settings/room'><h2>Where to listen</h2><p class='dim'>Announces make grabs near instant. Without them Transfusarr checks the tracker's list. Heard ${l.heard_count} since the last start.</p><div class='fields'>")
+            h.push(input("Matrix server", "homeserver", "text", c.matrix.homeserver, ""))
+            h.push(input("Room", "room", "text", c.matrix.room, ""))
+            h.push(input("Announcer", "sender", "text", c.matrix.sender, "Messages from anyone else are ignored"))
+            h.push(input("Label", "label", "text", c.matrix.label, "The word in [ ] that starts each announce"))
+            h.push(input("Tracker", "tracker", "text", c.matrix.tracker, "The short name of the tracker it belongs to"))
+            h.push("</div><button>Save room</button></form>")
+        },
+        "client" => {
+            let key = if c.qbit.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }
+            h.push("<form class='panel' method='post' action='/settings/client'><h2>qBittorrent</h2><div class='fields'>")
+            h.push(input("Web UI address", "url", "text", c.qbit.url, "https://, or http:// on this machine or your own network"))
+            h.push(input("User", "user", "text", c.qbit.user, ""))
+            h.push(input("Password", "pass", "password", "", key))
+            h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client'>Test saved settings</button></div></form>")
+        },
+        "account" => {
+            let user = if l.gate.account is .Some(a) { a.user.clone() } else { "" }
+            h.push("<form class='panel' method='post' action='/account'><h2>Change password</h2><p class='dim'>Signed in as ${esc(user)}. Changing the password signs out every other browser.</p><input type='hidden' name='user' autocomplete='username' value='${esc(user)}'><div class='fields'><label>Current password<input name='old' type='password' required autocomplete='current-password'></label>")
+            h.push(input("New password", "pass", "password", "", "At least 10 characters"))
+            h.push(input("New password again", "again", "password", "", ""))
+            h.push("</div><button>Change password</button></form>")
+        },
+        _ => {
+            h.push("<form method='post' action='/settings/app'><div class='panel'><h2>Switches</h2><div class='fields'>")
+            h.push(check("Grab releases", "grab", c.grab, "Off: only notes what it would grab"))
+            h.push(check("Remove finished torrents", "remove", c.remove, "On: deletes its own torrents and their files when the rule is met"))
+            h.push("</div></div><div class='panel'><h2>Limits</h2><div class='fields'>")
+            h.push(input("Keep free on the disk (GB)", "min_free_gb", "number", "${c.limits.min_free_gb}", ""))
+            h.push(input("Your plan's 30-day upload (GB)", "cap_30d_gb", "number", "${c.limits.cap_30d_gb}", "0 means no limit"))
+            h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${c.limits.max_upload_30d_gb}", "From here uploads are slowed to stay within the plan. 0 means no limit"))
+            h.push(input("Report a stuck download after (hours)", "stuck_h", "number", "${c.limits.stuck_h}", "After 72 hours, one below 5% is removed"))
+            h.push("</div></div><button>Save settings</button></form>")
+        },
+    }
+    h
+}
+
+priv fn logs(l: Live) -> str {
+    let n = l.state.log.len()
+    if n == 0 { return "<p class='dim'>Nothing logged yet.</p>" }
+    let h = "<div class='panel'><pre>"
+    for i in 0..n { h.push("${esc(l.state.log[n - 1 - i])}\n") }
+    h.push("</pre></div>")
+    h
+}
+
+// ---- forms ----
+
+priv fn get(f: Vec<(str, str)>, key: str) -> str {
+    for p in f { if p.0 == key { return p.1.trim().clone() } }
+    ""
+}
+
+/// Untrimmed, for passwords.
+priv fn raw(f: Vec<(str, str)>, key: str) -> str {
+    for p in f { if p.0 == key { return p.1.clone() } }
+    ""
+}
+
+priv fn num(f: Vec<(str, str)>, key: str, most: u64) -> u64 fails { Oops } {
+    let n = std.num.parse_u64(get(f, key)) catch { _ => fail Oops { why: "$key must be a whole number" } }
+    if n > most { fail Oops { why: "$key is too large" } }
+    n
+}
+
+pub fn parse_ratio(s: str) -> u64 fails { Oops } {
+    let v = std.num.parse_f64(s) catch { _ => fail Oops { why: "the ratio must be a number such as 2.0" } }
+    if !(v >= 1.0 && v <= 1000.0) { fail Oops { why: "the ratio must be between 1 and 1000" } }
+    (v * 100.0 + 0.5).to_u64()
+}
+
+priv fn index_of(c: Config, name: str) -> u64 fails { Oops } {
+    for i in 0..c.trackers.len() { if c.trackers[i].name == name { return i } }
+    fail Oops { why: "no such tracker" }
+}
+
+priv fn site(s: str) -> str { if s.ends_with("/") { s[0..s.len() - 1].clone() } else { s.clone() } }
+
+/// Applies one form to the settings; the caller saves them. Returns the page to show next.
+pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fails { Oops } {
+    match route {
+        10 => {
+            let i = index_of(c, name)?
+            let days = num(f, "days", 3650)?
+            c.trackers[i].min_gb = num(f, "min_gb", 100_000)?
+            c.trackers[i].max_gb = num(f, "max_gb", 100_000)?
+            c.trackers[i].max_per_day = num(f, "max_per_day", 1000)?
+            c.trackers[i].must = split_words(get(f, "must"))
+            c.trackers[i].never = split_words(get(f, "never"))
+            c.trackers[i].freeleech_only = get(f, "freeleech_only") == "1"
+            c.trackers[i].days = days
+            c.trackers[i].extra_h = num(f, "extra_h", 1000)?
+            c.trackers[i].ratio_pct = parse_ratio(get(f, "ratio"))?
+            c.trackers[i].rule = get(f, "rule")
+            "/filters/$name?saved=1"
+        },
+        11 => {
+            c.grab = get(f, "grab") == "1"
+            c.remove = get(f, "remove") == "1"
+            c.limits.min_free_gb = num(f, "min_free_gb", 100_000)?
+            c.limits.max_upload_30d_gb = num(f, "max_upload_30d_gb", 1_000_000)?
+            c.limits.cap_30d_gb = num(f, "cap_30d_gb", 1_000_000)?
+            c.limits.stuck_h = num(f, "stuck_h", 10_000)?
+            "/settings?tab=app&saved=1"
+        },
+        12 => {
+            let url = site(get(f, "url"))
+            if !is_near_url(url) { fail Oops { why: "use https://, or http:// with an address in your own network" } }
+            // A saved password must not follow a changed address.
+            if url != c.qbit.url && get(f, "pass").is_empty() { fail Oops { why: "enter the password again when changing the address" } }
+            c.qbit.url = url
+            c.qbit.user = get(f, "user")
+            if !get(f, "pass").is_empty() { c.qbit.pass = get(f, "pass") }
+            "/settings?tab=client&saved=1"
+        },
+        13 => {
+            let i = index_of(c, name)?
+            let url = site(get(f, "url"))
+            if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API token again when changing the address" } }
+            c.trackers[i].url = url
+            if !get(f, "token").is_empty() { c.trackers[i].token = get(f, "token") }
+            c.trackers[i].poll_s = num(f, "poll_s", 86_400)?
+            c.trackers[i].enabled = get(f, "enabled") == "1"
+            "/settings?tab=indexers&saved=1"
+        },
+        14 => {
+            c.trackers.push(Tracker { name: get(f, "name"), url: site(get(f, "url")) })
+            "/settings?tab=indexers&saved=1"
+        },
+        15 => {
+            let server = site(get(f, "homeserver"))
+            if !is_safe_url(server) { fail Oops { why: "the Matrix server must start with https://" } }
+            if c.matrix.enabled && server != c.matrix.homeserver { fail Oops { why: "disconnect Matrix before changing its server" } }
+            c.matrix.homeserver = server
+            c.matrix.room = get(f, "room")
+            c.matrix.sender = get(f, "sender")
+            c.matrix.label = get(f, "label")
+            c.matrix.tracker = get(f, "tracker")
+            "/settings?tab=announce&saved=1"
+        },
+        16 => {
+            let m = c.matrix.clone()
+            if m.homeserver.is_empty() || m.room.is_empty() || m.sender.is_empty() || m.label.is_empty() || m.tracker.is_empty() {
+                fail Oops { why: "first fill in and save all fields under Where to listen" }
+            }
+            c.matrix.enabled = true
+            "/settings?tab=announce"
+        },
+        17 => { c.matrix.enabled = false; "/settings?tab=announce" },
+        _ => fail Oops { why: "unknown form" },
+    }
+}
+
+/// A form must come from transfusarr's own page: another site the user visits could send one too.
+pub fn is_own_page(site_header: str, origin: str, host: str) -> bool {
+    if !site_header.is_empty() { return site_header == "same-origin" }
+    !host.is_empty() && (origin == "https://$host" || origin == "http://$host")
+}
+
+/// The button's order, the page to show next, and what to say meanwhile.
+pub fn command(route: u32, name: str, f: Vec<(str, str)>) -> Option<(Cmd, str, str)> {
+    match route {
+        20 => if is_hash(get(f, "hash")) { .Some((Cmd.Keep { hash: get(f, "hash"), on: get(f, "on") == "1" }, "/", "")) } else { .None },
+        21 => if is_hash(get(f, "hash")) { .Some((Cmd.Drop { hash: get(f, "hash") }, "/", "")) } else { .None },
+        22 => if is_number(get(f, "id")) { .Some((Cmd.Grab { tracker: get(f, "tracker"), id: get(f, "id") }, "/releases", "")) } else { .None },
+        23 => .Some((Cmd.TestClient, "/settings?tab=client&wait=1", "Testing...")),
+        24 => .Some((Cmd.TestTracker { name: name.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
+        _ => .None,
+    }
+}
+
+priv fn go(to: str) -> http.Response { http.Response.empty(303).with_header("Location", to) }
+
+priv fn cookie(token: str, https: bool, age: u64) -> str {
+    http.Cookie.format(COOKIE, token, http.CookieOptions { secure: https, max_age: .Some(age) }) ?? ""
+}
+
+/// Only these files, by exact name.
+priv fn asset(name: str) -> http.Response needs { std.sys.Fs } {
+    let kind = match name {
+        "app.css" => "text/css; charset=utf-8",
+        "app.js" => "text/javascript; charset=utf-8",
+        "logo.svg" | "icons.svg" => "image/svg+xml",
+        "anton.woff2" | "openmono-cond-500.woff2" | "openmono-regular-latin.woff2" => "font/woff2",
+        _ => return http.Response.text(404, "Not found\n"),
+    }
+    let b = std.sys.Fs.read("$ASSETS$name") catch { _ => return http.Response.text(500, "Missing file: $name\n") }
+    http.Response.bytes(200, move b).with_content_type(kind).with_header("Cache-Control", "public, max-age=604800").with_header("X-Content-Type-Options", "nosniff")
+}
+
+pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/filters", 1)?
+        b.add(.Get, "/filters/{name}", 2)?
+        b.add(.Get, "/releases", 3)?
+        b.add(.Get, "/settings", 4)?
+        b.add(.Get, "/logs", 5)?
+        b.add(.Get, "/stats", 6)?
+        b.add(.Get, "/torrent/{hash}/remove", 7)?
+        b.add(.Get, "/assets/{file}", 8)?
+        b.add(.Get, "/login", 40)?
+        b.add(.Get, "/setup", 41)?
+        b.add(.Post, "/filters/{name}", 10)?
+        b.add(.Post, "/settings/app", 11)?
+        b.add(.Post, "/settings/client", 12)?
+        b.add(.Post, "/settings/tracker/{name}", 13)?
+        b.add(.Post, "/settings/add", 14)?
+        b.add(.Post, "/settings/room", 15)?
+        b.add(.Post, "/settings/signin", 16)?
+        b.add(.Post, "/settings/signout", 17)?
+        b.add(.Post, "/torrent/keep", 20)?
+        b.add(.Post, "/torrent/remove", 21)?
+        b.add(.Post, "/releases/grab", 22)?
+        b.add(.Post, "/settings/test-client", 23)?
+        b.add(.Post, "/settings/test-tracker/{name}", 24)?
+        b.add(.Post, "/login", 30)?
+        b.add(.Post, "/setup", 31)?
+        b.add(.Post, "/logout", 32)?
+        b.add(.Post, "/account", 33)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let id = req.route_id
+        let name = req.param(0) ?? ""
+        if id == 8 { return asset(name) }
+        let now = now_s()
+        let l = std.sync.Shared.with_mutex(hub, { x => x.clone() })
+        if now > l.result_at + 60 { l.result = "" }
+        let token = http.Cookie.get(req.header("Cookie") ?? "", COOKIE) ?? ""
+        let known = is_signed_in(l.gate, token, now)
+        let first = l.gate.account is .None
+        let form_in: Vec<(str, str)> = []
+        if id >= 10 && id < 40 {
+            if !is_own_page(req.header("Sec-Fetch-Site") ?? "", req.header("Origin") ?? "", req.header("Host") ?? "") {
+                return http.Response.text(403, "This form must be sent from Transfusarr's own page.\n")
+            }
+            form_in = http.Form.parse(std.text.from_utf8_slice(req.body_bytes()) ?? "")
+        }
+        let https = (req.header("Origin") ?? "").starts_with("https://") || (req.header("X-Forwarded-Proto") ?? "") == "https"
+
+        // ---- the door ----
+        if id == 41 { return if first { door(200, true, "") } else { go("/login") } }
+        if id == 40 { return if first { go("/setup") } else if known { go("/") } else { door(200, false, "") } }
+        if id == 30 || id == 31 || id == 33 {
+            if id == 31 && !first { return go("/login") }
+            if id == 30 && first { return go("/setup") }
+            if id == 33 && !known { return go("/login") }
+            if now < l.gate.wait_until { return door(429, first, "Too many wrong tries. Wait ${l.gate.wait_until - now} seconds.") }
+            let user = get(form_in, "user")
+            let pass = raw(form_in, "pass")
+            let done: Result<str, Oops> = try {
+                let old = l.gate.account
+                // Proof first: the code from the log, or the present password.
+                let proof = match old {
+                    .None => same(std.text.ascii_lower_str(get(form_in, "code")), l.gate.code),
+                    .Some(a) => {
+                        let given = if id == 33 { raw(form_in, "old") } else { pass.clone() }
+                        let right = same(hash_password(given, a.salt, a.rounds)?, a.hash)
+                        right && (id == 33 || user == a.user)
+                    },
+                }
+                if !proof {
+                    std.sync.Shared.with_mutex(hub, { mut x => count_failure(mut x.gate, now) })
+                    fail Oops { why: if id == 31 { "That is not the setup code from the log." } else { "Wrong user name or password." } }
+                }
+                let next = match old { .Some(a) => a.clone(), .None => Account { user: user.clone(), salt: "", hash: "", rounds: ROUNDS } }
+                if id != 30 {
+                    if weak(next.user, pass, raw(form_in, "again")) is .Some(why) { fail Oops { why: why } }
+                    next.salt = random_hex(16)?
+                    next.rounds = ROUNDS
+                    next.hash = hash_password(pass, next.salt, next.rounds)?
+                    next.sessions = []
+                }
+                let fresh = random_hex(32)?
+                open_session(mut next, fresh, now)
+                save_account(next)?
+                std.sync.Shared.with_mutex(hub, { mut x => x.gate = Gate { account: .Some(next.clone()) } })
+                fresh
+            }
+            return match done {
+                .Ok(fresh) => go(if id == 33 { "/settings?tab=account&saved=1" } else { "/" }).with_header("Set-Cookie", cookie(fresh, https, SESSION_S)),
+                .Err(e) => if id == 33 { shell("Password not changed", "Settings", 0, l, "${notice("bad", esc(e.why))}<p><a href='/settings?tab=account'>Try again</a></p>") } else { door(403, first, e.why) },
+            }
+        }
+        if !known { return go(if first { "/setup" } else { "/login" }) }
+        if id == 32 {
+            let gone = digest(token)
+            let left = std.sync.Shared.with_mutex(hub, { mut x =>
+                if x.gate.account is .Some(a) { let b = a.clone(); b.sessions.retain({ s => s.id != gone }); x.gate.account = .Some(b) }
+                x.gate.account.clone()
+            })
+            if left is .Some(a) { let _r: Result<(), Oops> = try save_account(a) }
+            return go("/login").with_header("Set-Cookie", cookie("", https, 0))
+        }
+
+        // ---- signed in ----
+        let query = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
+        if id >= 20 {
+            let .Some((cmd, next, text)) = command(id, name, form_in) else { return http.Response.text(400, "Bad request\n") }
+            std.sync.Shared.with_mutex(hub, { mut x => if x.todo.len() < 50 { x.todo.push(cmd.clone()) }; if !text.is_empty() { x.result = text.clone(); x.result_at = now } })
+            return go(next)
+        }
+        if id >= 10 {
+            let done: Result<str, Oops> = try {
+                let c = load_config()?
+                let next = apply(mut c, id, name, form_in)?
+                save_config(c)?
+                next
+            }
+            return match done {
+                .Ok(next) => {
+                    if id == 16 { std.sync.Shared.with_mutex(hub, { mut x => x.want_signin = true; x.room = "asking for a code"; x.room_problem = "" }) }
+                    if id == 17 { std.sync.Shared.with_mutex(hub, { mut x => x.want_signout = true; x.room = "off"; x.room_problem = "" }) }
+                    go(next)
+                },
+                .Err(e) => shell("Not saved", "Settings", 0, l, "${notice("bad", "Nothing was changed: ${esc(e.why)}.")}<p>Go back in your browser to correct it.</p>"),
+            }
+        }
+        let cfg: Result<Config, Oops> = try load_config()
+        let saved = if get(query, "saved") == "1" { notice("good", "Saved. It takes effect within 10 seconds.") } else { "" }
+        match id {
+            0 => match cfg {
+                .Ok(c) => shell("Dashboard", "Dashboard", 10, l, "${first_steps(c)}${dashboard(l, .Some(c), now)}"),
+                .Err(_) => shell("Dashboard", "Dashboard", 10, l, dashboard(l, .None, now)),
+            },
+            3 => {
+                let only = get(query, "status")
+                let h = "<div class='tabs'>"
+                for s in [("", "All"), ("grabbed", "Grabbed"), ("matched", "Matched"), ("waiting", "Waiting"), ("skipped", "Skipped"), ("failed", "Failed"), ("removed", "Removed")] {
+                    let on = if s.0 == only { " class='on' aria-current='page'" } else { "" }
+                    h.push("<a href='/releases?status=${s.0}'$on>${s.1}</a>")
+                }
+                h.push("</div>${release_rows(l.state.rels, only, 200, now)}")
+                shell("Releases", "Releases", 10, l, h)
+            },
+            6 => shell("Stats", "Stats", 0, l, stats(l)),
+            5 => shell("Log", "Log", 10, l, logs(l)),
+            _ => match cfg {
+                .Err(e) => shell("Settings", "Settings", 0, l, notice("bad", esc(e.why))),
+                .Ok(c) => match id {
+                    1 => shell("Filters", "Filters", 0, l, filters(c)),
+                    7 => shell("Remove this torrent?", "Dashboard", 0, l, remove_page(l, c, name)),
+                    2 => {
+                        for t in c.trackers { if t.name == name { return shell("Filter for $name", "Filters", 0, l, "$saved${filter_form(t)}") } }
+                        http.Response.text(404, "No such tracker\n")
+                    },
+                    _ => {
+                        let tab = get(query, "tab")
+                        let waiting = (tab == "announce" && (!l.code.is_empty() || l.room != "off")) || (get(query, "wait") == "1" && l.result == "Testing...")
+                        shell("Settings", "Settings", if waiting { 3 } else { 0 }, l, "$saved${settings(c, l, tab)}")
+                    },
+                },
+            },
+        }
+    }
+}

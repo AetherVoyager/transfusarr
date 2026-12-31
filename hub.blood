@@ -1,0 +1,84 @@
+/// What the three threads share: the engine, the announce listener and the web page.
+namespace transfusarr
+
+pub const CONFIG: str = "config.json"
+
+/// Something the user asked for on the page; the engine does it.
+pub enum Cmd {
+    Keep { hash: str, on: bool }
+    Drop { hash: str }
+    Grab { tracker: str, id: str }
+    TestClient
+    TestTracker { name: str }
+}
+
+pub struct Live {
+    pub gate: Gate = Gate {}
+    pub todo: Vec<Cmd> = []
+    /// Result of the last connection test.
+    pub result: str = ""
+    pub result_at: u64 = 0
+    /// When the announce room last answered.
+    pub room_ok: u64 = 0
+    /// Announces waiting for the engine.
+    pub inbox: Vec<Ann> = []
+    pub room: str = "off"
+    pub room_problem: str = ""
+    pub code: str = ""
+    pub link: str = ""
+    pub heard: u64 = 0
+    pub heard_count: u64 = 0
+    pub want_signin: bool = false
+    pub want_signout: bool = false
+    pub at: u64 = 0
+    pub problem: str = ""
+    pub usage: Option<Usage> = .None
+    pub held: Vec<Held> = []
+    pub state: State = State {}
+}
+
+pub fn now_s() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => {} } }
+
+pub fn nap(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+/// Refuses settings that could misbehave, before anything acts on them.
+pub fn check_config(c: Config) -> Option<str> {
+    let names: Vec<str> = []
+    for t in c.trackers {
+        if t.name.is_empty() || t.name == "transfusarr" { return .Some("a tracker has no usable name") }
+        let b: [u8] = t.name
+        for x in b { if !((x >= 'a' && x <= 'z') || (x >= '0' && x <= '9') || x == '-') { return .Some("tracker name ${t.name}: use a-z, 0-9 and - only") } }
+        if names.contains(t.name) { return .Some("tracker ${t.name} is listed twice") }
+        names.push(t.name.clone())
+        if !t.enabled { continue }
+        if !t.url.starts_with("https://") || t.url.ends_with("/") { return .Some("${t.name}: the address must start with https:// and not end with /") }
+        if t.token.is_empty() { return .Some("${t.name}: the API token is empty") }
+        if t.days == 0 { return .Some("${t.name}: set the site's required seeding days first (Filters)") }
+        if t.ratio_pct < 100 { return .Some("${t.name}: the ratio must be at least 1.0") }
+        if t.rule != "days" && t.rule != "either" && t.rule != "both" { return .Some("${t.name}: rule must be days, either or both") }
+        if t.poll_s < 30 { return .Some("${t.name}: check the list at most every 30 seconds") }
+        if t.min_gb > t.max_gb { return .Some("${t.name}: smallest size is above the largest") }
+    }
+    if c.limits.cap_30d_gb > 0 && c.limits.cap_30d_gb < c.limits.max_upload_30d_gb { return .Some("the plan's upload limit is below the point where grabbing stops") }
+    if c.limits.cap_30d_gb > 0 && c.limits.max_upload_30d_gb == 0 { return .Some("with a plan limit set, also set where grabbing stops") }
+    if c.limits.stuck_h == 0 { return .Some("the stuck time must be at least 1 hour") }
+    if c.matrix.enabled && !is_safe_url(c.matrix.homeserver) { return .Some("the Matrix server must start with https://") }
+    .None
+}
+
+/// The settings; a first start has none yet and gets the defaults.
+pub fn load_config() -> Config needs { std.sys.Fs } fails { Oops } {
+    let known = std.sys.Fs.exists(CONFIG) catch { _ => fail Oops { why: "cannot look for $CONFIG" } }
+    if !known { return Config { qbit: Qbit {}, limits: Limits {} } }
+    let text = std.sys.Fs.read_text(CONFIG) catch { _ => fail Oops { why: "cannot read $CONFIG" } }
+    let c = std.json.decode<Config>(text) catch { _ => fail Oops { why: "$CONFIG is not valid" } }
+    if check_config(c) is .Some(why) { fail Oops { why: why } }
+    c
+}
+
+pub fn save_config(c: Config) needs { std.sys.Fs } fails { Oops } {
+    if check_config(c) is .Some(why) { fail Oops { why: why } }
+    std.sys.Fs.write_atomic(CONFIG, std.json.encode(c)) catch { _ => fail Oops { why: "cannot write $CONFIG" } }
+}

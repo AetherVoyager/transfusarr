@@ -1,0 +1,157 @@
+/// Settings (`config.json`) and saved state (`state.json`). Missing keys take the defaults here.
+namespace transfusarr
+
+pub const GB: u64 = 1_073_741_824
+
+@derive(std.Json)
+pub struct Qbit {
+    pub url: str = "http://127.0.0.1:8080"
+    pub user: str = ""
+    pub pass: str = ""
+}
+
+@derive(std.Json)
+pub struct Limits {
+    pub min_free_gb: u64 = 40
+    /// Above this transfusarr grabs nothing and starts slowing its uploads.
+    pub max_upload_30d_gb: u64 = 0
+    /// The plan's real limit; uploads are slowed so that it is not reached. 0 = no limit.
+    pub cap_30d_gb: u64 = 0
+    /// A download without progress for this long is reported as stuck.
+    pub stuck_h: u64 = 24
+    pub stale_min: u64 = 10
+}
+
+/// One UNIT3D tracker: what to grab from it and when its torrents may go.
+@derive(std.Json)
+pub struct Tracker {
+    pub name: str
+    pub url: str
+    pub token: str = ""
+    pub enabled: bool = false
+    pub poll_s: u64 = 60
+    pub min_gb: u64 = 1
+    pub max_gb: u64 = 15
+    pub freeleech_only: bool = true
+    /// Every word must be in the name (any case).
+    pub must: Vec<str> = []
+    /// No word may be in the name (any case).
+    pub never: Vec<str> = []
+    pub max_per_day: u64 = 3
+    /// 200 = uploaded twice the torrent's size.
+    pub ratio_pct: u64 = 200
+    /// The tracker's required seeding days. 0 = not set: nothing is ever removed.
+    pub days: u64 = 0
+    /// Extra hours on top of the days: the tracker's own count can run behind qBittorrent's.
+    pub extra_h: u64 = 12
+    /// When a torrent may go: "days" (only the days count), "either" (ratio or days), "both".
+    /// UNIT3D sites warn below the required days whatever the ratio, so "days" is the default.
+    pub rule: str = "days"
+}
+
+/// The Matrix room where a tracker announces new releases.
+@derive(std.Json)
+pub struct Matrix {
+    pub enabled: bool = false
+    pub homeserver: str = ""
+    pub room: str = ""
+    /// Only this account's messages count.
+    pub sender: str = ""
+    /// The text every announce starts with, in square brackets.
+    pub label: str = ""
+    /// Name of the tracker in `trackers` that these announces belong to.
+    pub tracker: str = ""
+}
+
+@derive(std.Json)
+pub struct Config {
+    /// Path of an ssh config with a host "seedbox" that prints `quota -w` and Pulsed Media's traffic file.
+    /// Empty: free space and upload come from qBittorrent. Only settable in this file.
+    pub usage_ssh: str = ""
+    /// Both switches start off: decisions are only logged.
+    pub grab: bool = false
+    pub remove: bool = false
+    pub qbit: Qbit
+    pub limits: Limits
+    pub trackers: Vec<Tracker> = []
+    pub matrix: Matrix = Matrix {}
+}
+
+@derive(std.Json)
+pub struct Grab {
+    pub at: u64
+    pub tracker: str
+    pub id: str
+    pub name: str
+    pub size: u64
+    pub live: bool = false
+}
+
+/// One line of the Releases page.
+@derive(std.Json)
+pub struct Rel {
+    pub at: u64
+    pub tracker: str
+    pub name: str
+    pub size: u64
+    /// grabbed, matched, skipped, waiting, failed or removed
+    pub status: str
+    pub why: str = ""
+    /// announce, list, rule or you
+    pub via: str = ""
+    /// The release's number on the tracker.
+    pub id: str = ""
+}
+
+@derive(std.Json)
+pub struct Seen {
+    pub tracker: str
+    pub ids: Vec<str> = []
+}
+
+/// Upload of one day, counted from 1 January 1970.
+@derive(std.Json)
+pub struct Day {
+    pub day: u64
+    pub up: u64
+}
+
+/// A torrent that is gone, kept for the Stats page.
+@derive(std.Json)
+pub struct Done {
+    pub name: str
+    pub size: u64
+    pub uploaded: u64
+    pub seeded_s: u64
+}
+
+/// When an unfinished download last made progress.
+@derive(std.Json)
+pub struct Watch {
+    pub hash: str
+    pub left: u64
+    pub since: u64
+}
+
+@derive(std.Json)
+pub struct State {
+    /// qBittorrent's all-time upload when last seen, and what was added on each day.
+    pub all_time: u64 = 0
+    pub days: Vec<Day> = []
+    /// Hashes the user wants to keep: transfusarr never removes these by itself.
+    pub keep: Vec<str> = []
+    pub done: Vec<Done> = []
+    pub watch: Vec<Watch> = []
+    /// True while transfusarr's upload limits are in place.
+    pub braked: bool = false
+    pub seen: Vec<Seen> = []
+    pub grabs: Vec<Grab> = []
+    pub rels: Vec<Rel> = []
+    pub skipped: u64 = 0
+    pub grabbed: u64 = 0
+    pub removed: u64 = 0
+    pub failed: u64 = 0
+    /// Hashes already reported as due while removal is off, so the log says it once.
+    pub told: Vec<str> = []
+    pub log: Vec<str> = []
+}

@@ -1,0 +1,74 @@
+namespace transfusarr.guard_tests
+
+priv fn held(hash: str, uploaded: u64, left: u64) -> transfusarr.Held {
+    transfusarr.Held { hash: hash.clone(), name: "X", category: "blu", tags: "transfusarr", state: if left > 0 { "stalledDL" } else { "stalledUP" }, size: 1000 * 1_048_576, uploaded: uploaded, seeded_s: 0, left: left, up_limit: 0 }
+}
+
+test "the meter fills the gap between traffic updates" {
+    let m = transfusarr.Meter {}
+    transfusarr.count(mut m, 100, [held("a", 50, 0)])
+    assert transfusarr.total(m) == 100
+    transfusarr.count(mut m, 100, [held("a", 80, 0), held("b", 7, 0)])
+    assert transfusarr.total(m) == 130
+    transfusarr.count(mut m, 100, [held("b", 9, 0)])
+    assert transfusarr.total(m) == 132
+    transfusarr.count(mut m, 140, [held("b", 9, 0)])
+    assert transfusarr.total(m) == 140
+}
+
+test "the brake starts at the limit and spreads the rest over a week" {
+    let l = transfusarr.Limits { max_upload_30d_gb: 225, cap_30d_gb: 250 }
+    let g = transfusarr.GB
+    assert transfusarr.brake(l, 224 * g, false) is .None
+    assert transfusarr.brake(l, 225 * g, false) == .Some(20 * g / 604_800)
+    assert transfusarr.brake(l, 221 * g, true) is .Some(_)
+    assert transfusarr.brake(l, 219 * g, true) is .None
+    assert transfusarr.brake(l, 245 * g, true) == .Some(0)
+    assert transfusarr.brake(l, 400 * g, true) == .Some(0)
+    // 0 would mean "unlimited" to qBittorrent.
+    assert transfusarr.share(0, 5) == 256 && transfusarr.share(10_000, 0) == 10_000 && transfusarr.share(10_000, 4) == 2500
+    assert transfusarr.is_off(0, 256) && !transfusarr.is_off(256, 256) && !transfusarr.is_off(110, 100) && transfusarr.is_off(200, 100)
+}
+
+test "stuck means no progress, and only nearly empty ones are dropped" {
+    let mb: u64 = 1_048_576
+    let w = transfusarr.watch([], [held("a", 0, 990 * mb)], 1000)
+    w = transfusarr.watch(w, [held("a", 0, 990 * mb)], 1000 + 80 * 3600)
+    assert transfusarr.idle_h(w, "a", 1000 + 80 * 3600) == 80
+    assert transfusarr.may_drop(held("a", 0, 990 * mb), 80)
+    assert !transfusarr.may_drop(held("a", 0, 990 * mb), 71)
+    assert !transfusarr.may_drop(held("a", 0, 900 * mb), 80)
+    assert !transfusarr.may_drop(held("a", 0, 0), 80)
+    assert !transfusarr.may_drop(transfusarr.Held { state: "pausedDL", ..held("a", 0, 990 * mb) }, 80)
+    assert !transfusarr.may_drop(transfusarr.Held { tags: "", ..held("a", 0, 990 * mb) }, 80)
+    w = transfusarr.watch(w, [held("a", 0, 989 * mb)], 1000 + 81 * 3600)
+    assert transfusarr.idle_h(w, "a", 1000 + 81 * 3600) == 0
+    assert transfusarr.watch(w, [held("a", 0, 0)], 9).is_empty()
+}
+
+test "health for servmon" {
+    let ok = transfusarr.Facts { room: "listening", torrents: 3 }
+    assert transfusarr.health(ok, 5).level == 0
+    assert transfusarr.health(transfusarr.Facts { ready: false, problem: "x" }, 5).level == 0
+    assert transfusarr.health(transfusarr.Facts { problem: "login refused" }, 5).level == 2
+    assert transfusarr.health(transfusarr.Facts { room: "not signed in" }, 5).level == 1
+    assert transfusarr.health(transfusarr.Facts { room: "reconnecting", room_idle_s: 60 }, 5).level == 0
+    assert transfusarr.health(transfusarr.Facts { room: "reconnecting", room_idle_s: 1000 }, 5).level == 1
+    assert transfusarr.health(transfusarr.Facts { braked: true, stuck: 2 }, 5).msg.contains("; 2 stuck")
+    let h = transfusarr.health(ok, 1000)
+    assert transfusarr.judge(h, 1500).0 == 0 && transfusarr.judge(h, 1601).0 == 2
+}
+
+test "stats groups" {
+    let g: Vec<transfusarr.Group> = []
+    transfusarr.tally(mut g, transfusarr.kind_group("A.1080P.x"), 10, 5)
+    transfusarr.tally(mut g, transfusarr.kind_group("B 1080p"), 10, 7)
+    transfusarr.tally(mut g, transfusarr.kind_group("C"), 1, 1)
+    assert g.len() == 2 && g[0].n == 2 && g[0].uploaded == 12 && g[1].name == "other"
+    assert transfusarr.size_group(7 * transfusarr.GB) == "5 to 10 GB"
+}
+
+test "no plan limit means no brake" {
+    assert transfusarr.brake(transfusarr.Limits {}, 9000 * transfusarr.GB, false) is .None
+    assert transfusarr.part(0, 100) == "0.00" && transfusarr.part(5000, 10_000) == "0.49" && transfusarr.part(7, 7) == "1"
+}

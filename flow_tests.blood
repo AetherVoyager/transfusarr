@@ -1,0 +1,108 @@
+namespace transfusarr.flow_tests
+
+test "tracker list is read, freeleech only at 100%" {
+    let text = "{\"data\":[{\"type\":\"torrent\",\"id\":\"7\",\"attributes\":{\"meta\":{\"poster\":null},\"name\":\"A\",\"size\":5,\"freeleech\":\"100%\",\"seeders\":1,\"download_link\":\"https://t/x\"}},{\"id\":\"8\",\"attributes\":{\"name\":\"B\",\"size\":6,\"freeleech\":\"50%\",\"download_link\":\"https://t/y\"}}],\"links\":{\"self\":\"x\"}}"
+    let items = transfusarr.parse_page(text)?
+    assert items.len() == 2
+    assert items[0].id == "7" && items[0].free && items[0].size == 5
+    assert !items[1].free
+}
+
+test "a login page is not a tracker list" {
+    let r: Result<Vec<transfusarr.Item>, transfusarr.Oops> = try transfusarr.parse_page("<html>")
+    assert r is .Err(_)
+}
+
+test "unknown amount_left counts as unfinished" {
+    let h = transfusarr.parse_held("[{\"hash\":\"a\",\"name\":\"n\",\"category\":\"c\",\"tags\":\"transfusarr\",\"state\":\"stalledUP\",\"size\":-1,\"uploaded\":3,\"seeding_time\":4,\"amount_left\":-1,\"extra\":1.5}]")?
+    assert h[0].left == 1 && h[0].size == 0 && h[0].uploaded == 3
+}
+
+test "only a real hash can be deleted" {
+    assert transfusarr.is_hash("0123456789abcdef0123456789abcdef01234567")
+    for bad in ["all", "", "0123456789abcdef0123456789abcdef0123456|", "0123456789ABCDEF0123456789abcdef01234567"] { assert !transfusarr.is_hash(bad) }
+}
+
+test "config: switches default to off" {
+    let c = std.json.decode<transfusarr.Config>("{\"qbit\":{},\"limits\":{}}")?
+    assert !c.grab && !c.remove
+}
+
+test "config: dangerous settings are refused" {
+    let ok = transfusarr.Tracker { name: "demo", url: "https://t.example", token: "x", enabled: true, days: 7 }
+    let base = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {}, trackers: [ok.clone()] }
+    assert transfusarr.check_config(base) is .None
+    let bad: Vec<transfusarr.Tracker> = [
+        transfusarr.Tracker { days: 0, ..ok.clone() },
+        transfusarr.Tracker { url: "http://t.example", ..ok.clone() },
+        transfusarr.Tracker { url: "https://t.example/", ..ok.clone() },
+        transfusarr.Tracker { min_gb: 20, max_gb: 10, ..ok.clone() },
+        transfusarr.Tracker { token: "", ..ok.clone() },
+        transfusarr.Tracker { ratio_pct: 0, ..ok.clone() },
+        transfusarr.Tracker { poll_s: 1, ..ok.clone() },
+        transfusarr.Tracker { rule: "x", ..ok.clone() },
+        transfusarr.Tracker { name: "a b", ..ok.clone() },
+    ]
+    for t in bad {
+        let c = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {}, trackers: [t.clone()] }
+        assert transfusarr.check_config(c) is .Some(_)
+    }
+    let twice = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {}, trackers: [ok.clone(), ok.clone()] }
+    assert transfusarr.check_config(twice) is .Some(_)
+}
+
+test "pending counts fresh real grabs only" {
+    let g = transfusarr.Grab { at: 1000, tracker: "demo", id: "1", name: "n", size: 5, live: true }
+    let s = transfusarr.State { grabs: [g.clone(), transfusarr.Grab { live: false, ..g.clone() }] }
+    assert transfusarr.pending(s, [], 1500) == 5
+    assert transfusarr.pending(s, [], 1600) == 0
+    assert transfusarr.grabs_since(s, "demo", 1000) == 2
+    assert transfusarr.grabs_since(s, "demo", 1001) == 0
+}
+
+test "page escapes names" {
+    assert transfusarr.esc("<b a=\"1\">&") == "&lt;b a=&quot;1&quot;&gt;&amp;"
+    assert transfusarr.gb(transfusarr.GB * 15 / 10) == "1.5 GB" && transfusarr.gb(31_457_280) == "30 MB"
+}
+
+test "forms change only what they should" {
+    let c = transfusarr.Config { qbit: transfusarr.Qbit { url: "http://127.0.0.1:1", pass: "old" }, limits: transfusarr.Limits {}, trackers: [transfusarr.Tracker { name: "demo", url: "https://t.example", token: "tok" }] }
+    let _ = transfusarr.apply(mut c, 11, "", [("grab", "1"), ("min_free_gb", "50"), ("max_upload_30d_gb", "200"), ("cap_30d_gb", "250"), ("stuck_h", "24")])?
+    assert c.grab && !c.remove && c.limits.min_free_gb == 50
+    let _ = transfusarr.apply(mut c, 12, "", [("url", "http://127.0.0.1:1/"), ("user", "u"), ("pass", "")])?
+    assert c.qbit.pass == "old" && c.qbit.user == "u"
+    let _ = transfusarr.apply(mut c, 10, "demo", [("min_gb", "1"), ("max_gb", "9"), ("max_per_day", "2"), ("must", " 1080p, ,WEB "), ("never", ""), ("days", "7"), ("extra_h", "12"), ("ratio", "2.05"), ("rule", "both")])?
+    assert c.trackers[0].must == ["1080p", "WEB"] && c.trackers[0].ratio_pct == 205 && !c.trackers[0].freeleech_only
+    assert c.trackers[0].token == "tok"
+}
+
+test "a saved key never follows a changed address" {
+    let c = transfusarr.Config { qbit: transfusarr.Qbit { url: "http://127.0.0.1:1", pass: "old" }, limits: transfusarr.Limits {}, trackers: [transfusarr.Tracker { name: "demo", url: "https://t.example", token: "tok" }] }
+    let a: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 12, "", [("url", "https://evil.example"), ("user", "u"), ("pass", "")])
+    assert a is .Err(_)
+    let b: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 13, "demo", [("url", "https://evil.example"), ("token", ""), ("poll_s", "60")])
+    assert b is .Err(_)
+    assert c.trackers[0].url == "https://t.example" && c.qbit.url == "http://127.0.0.1:1"
+}
+
+test "only transfusarr's own page can send forms" {
+    assert transfusarr.is_own_page("same-origin", "", "")
+    assert !transfusarr.is_own_page("cross-site", "https://h", "h")
+    assert !transfusarr.is_own_page("same-site", "https://h", "h")
+    assert transfusarr.is_own_page("", "https://h:1", "h:1")
+    assert !transfusarr.is_own_page("", "https://evil", "h:1") && !transfusarr.is_own_page("", "", "")
+}
+
+test "small words" {
+    assert transfusarr.ratio(205) == "2.05" && transfusarr.ratio(100) == "1.00" && transfusarr.ratio(37) == "0.37"
+    assert transfusarr.ago(0, 5) == "never" && transfusarr.ago(100, 160) == "1 min ago"
+}
+
+test "buttons only accept real targets" {
+    let h = "0123456789abcdef0123456789abcdef01234567"
+    assert transfusarr.command(21, "", [("hash", h.clone())]) is .Some(_)
+    assert transfusarr.command(21, "", [("hash", "all")]) is .None
+    assert transfusarr.command(20, "", []) is .None
+    assert transfusarr.command(22, "", [("tracker", "demo"), ("id", "1/../2")]) is .None
+    assert transfusarr.command(22, "", [("tracker", "demo"), ("id", "12")]) is .Some(_)
+}

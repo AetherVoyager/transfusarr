@@ -1,0 +1,9 @@
+transfusarr
+*.key
+*.crt
+/config.json
+/state.json
+/health.json
+/account.json
+/matrix.json
+__pycache__/

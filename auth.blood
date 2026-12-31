@@ -1,0 +1,107 @@
+/// The login: one account, chosen on first start with a code from the log.
+/// Passwords are hashed by OpenSSL (PBKDF2-HMAC-SHA256), not by Blood's own unaudited code.
+/// Session cookies hold 32 random bytes; only their SHA-256 is saved.
+namespace transfusarr
+
+pub const ACCOUNT: str = "account.json"
+pub const COOKIE: str = "transfusarr"
+pub const ROUNDS: u32 = 600_000
+pub const SESSION_S: u64 = 2_592_000
+
+@derive(std.Json)
+pub struct Session {
+    pub id: str
+    pub at: u64
+}
+
+@derive(std.Json)
+pub struct Account {
+    pub user: str
+    pub salt: str
+    pub hash: str
+    pub rounds: u32
+    pub sessions: Vec<Session> = []
+}
+
+pub struct Gate {
+    pub account: Option<Account> = .None
+    /// Shown in the log until an account exists.
+    pub code: str = ""
+    pub fails: u64 = 0
+    pub wait_until: u64 = 0
+}
+
+pub fn hex(b: [u8]) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, b, b.len)
+    out
+}
+
+pub fn random_hex(n: u64) -> str needs { std.sys.Random } fails { Oops } {
+    let b = std.sys.Random.bytes(n) catch { _ => fail Oops { why: "the system gave no random numbers" } }
+    hex(b)
+}
+
+pub fn digest(token: str) -> str {
+    let b: [u8] = token
+    let d = std.crypto.sha256(b)
+    hex(d)
+}
+
+pub fn same(a: str, b: str) -> bool {
+    let x: [u8] = a
+    let y: [u8] = b
+    std.crypto.ct_eq(x, y)
+}
+
+pub fn hash_password(pass: str, salt: str, rounds: u32) -> str needs { crypto.Crypto } fails { Oops } {
+    let p: [u8] = pass
+    let s: [u8] = salt
+    let k = crypto.pbkdf2.sha256(p, s, rounds, 32) catch { _ => fail Oops { why: "the password could not be hashed" } }
+    hex(k)
+}
+
+/// What is wrong with a new name and password, if anything.
+pub fn weak(user: str, pass: str, again: str) -> Option<str> {
+    if user.is_empty() || user.len() > 64 { return .Some("Choose a user name of up to 64 characters.") }
+    if pass.len() < 10 { return .Some("Use a password of at least 10 characters.") }
+    if pass.len() > 256 { return .Some("Use a password of at most 256 characters.") }
+    if pass == user { return .Some("The password must differ from the user name.") }
+    if pass != again { return .Some("The two passwords are not the same.") }
+    .None
+}
+
+pub fn is_signed_in(g: Gate, token: str, now: u64) -> bool {
+    if token.len() != 64 { return false }
+    let .Some(a) = g.account else { return false }
+    let id = digest(token)
+    for s in a.sessions { if now < s.at + SESSION_S && same(s.id, id) { return true } }
+    false
+}
+
+/// After 5 wrong tries everyone waits: 30 seconds, doubling up to 15 minutes.
+pub fn count_failure(mut g: Gate, now: u64) {
+    g.fails += 1
+    if g.fails < 5 { return }
+    let wait: u64 = 30
+    for _ in 5..std.num.min<u64>(g.fails, 10) { wait = wait * 2 }
+    g.wait_until = now + std.num.min<u64>(wait, 900)
+}
+
+pub fn open_session(mut a: Account, token: str, now: u64) {
+    a.sessions.retain({ s => now < s.at + SESSION_S })
+    while a.sessions.len() >= 20 { a.sessions.remove(0) catch { _ => break } }
+    a.sessions.push(Session { id: digest(token), at: now })
+}
+
+pub fn load_account() -> Option<Account> needs { std.sys.Fs } fails { Oops } {
+    let known = std.sys.Fs.exists(ACCOUNT) catch { _ => fail Oops { why: "cannot look for $ACCOUNT" } }
+    if !known { return .None }
+    let text = std.sys.Fs.read_text(ACCOUNT) catch { _ => fail Oops { why: "cannot read $ACCOUNT" } }
+    // A damaged file must not reopen the setup page.
+    .Some(std.json.decode<Account>(text) catch { _ => fail Oops { why: "$ACCOUNT is damaged; run: transfusarr reset-login" } })
+}
+
+pub fn save_account(a: Account) needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.write_atomic(ACCOUNT, std.json.encode(a)) catch { _ => fail Oops { why: "cannot write $ACCOUNT" } }
+}

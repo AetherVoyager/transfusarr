@@ -1,0 +1,72 @@
+"""End-to-end checks against demo.py and matrix.py. Expects Transfusarr on 127.0.0.1:17475 as the systemd unit "vdemo"."""
+import json,re,subprocess as sp,sys,time,urllib.request as r,urllib.error as e,urllib.parse as up,ssl,os
+B='http://127.0.0.1:17475'; D='/var/tmp/vdemo/data/'
+class N(r.HTTPRedirectHandler):
+    def redirect_request(s,*a,**k): return None
+O=r.build_opener(N); jar=''
+def req(p,d=None,cookie=None,**h):
+    q=r.Request(B+p,up.urlencode(d).encode() if d is not None else None,h)
+    if d is not None and 'Origin' not in h: q.add_header('Origin',B)
+    c=jar if cookie is None else cookie
+    if c: q.add_header('Cookie',c)
+    try: a=O.open(q,timeout=20)
+    except e.HTTPError as x: a=x
+    return a.status,a.headers,a.read().decode(errors='replace')
+def text(h): return re.sub(r'\s+',' ',re.sub('<[^>]+>',' ',h.split('<main')[-1]))
+def until(f,s=20):
+    t=time.time()
+    while time.time()-t<s:
+        if f(): return round(time.time()-t,1)
+        time.sleep(.25)
+def T(n,ok,x=''): print('ok  ' if ok else 'FAIL',n,x)
+def st(): return json.load(open(D+'state.json'))
+def ctl(p): 
+    c=ssl._create_unverified_context(); return r.urlopen('https://localhost:9443/ctl/release?'+up.urlencode(p),context=c).read()
+room=lambda p,**k: r.urlopen('http://127.0.0.1:19000/ctl/'+p+'?'+up.urlencode(k)).read()
+code=re.findall(r'setup code: (\w+)',sp.run(['journalctl','-u','vdemo','-o','cat','--no-pager'],capture_output=True,text=True).stdout)[-1]
+W='demo-only-pass'
+# the door
+for p in ('/','/settings','/logs','/torrent/x/remove'): s,h,_=req(p); T('closed '+p,s==303 and h['Location']=='/setup')
+s,h,_=req('/settings/app',{'grab':'1'}); T('closed post',s==303 and not os.path.exists(D+'config.json'))
+s,_,b=req('/setup',dict(code='wrong',user='demo',**{'pass':W,'again':W})); T('wrong setup code',s==403 and 'not the setup code' in b)
+s,_,b=req('/setup',dict(code=code,user='demo',**{'pass':'short','again':'short'})); T('weak password',s==403 and '10 characters' in b)
+s,_,_=req('/setup',dict(code=code,user='demo',**{'pass':W,'again':W}),Origin='https://evil.example'); T('foreign form',s==403)
+t=time.time(); s,h,_=req('/setup',dict(code=code,user='demo',**{'pass':W,'again':W})); c=h['Set-Cookie']; T('setup',s==303 and 'HttpOnly' in c and 'SameSite=Lax' in c and 'Secure' not in c,f'{time.time()-t:.2f}s')
+jar=c.split(';')[0]
+s,_,_=req('/setup'); T('setup page gone',s==303)
+s,_,_=req('/setup',dict(code=code,user='evil',**{'pass':W,'again':W}),cookie='x=y'); T('no second setup',s==303 and json.load(open(D+'account.json'))['user']=='demo')
+a=open(D+'account.json').read(); T('only hashes saved',W not in a and jar.split('=')[1] not in a and oct(os.stat(D+'account.json').st_mode)[-3:],oct(os.stat(D+'account.json').st_mode)[-3:])
+s,h,b=req('/'); T('dashboard',s==200 and 'Finish setting up' in b,h['Content-Security-Policy'][:40])
+s,_,_=req('/',cookie='transfusarr='+'a'*64); T('made-up cookie',s==303)
+s,h,_=req('/login',dict(user='demo',**{'pass':W}),cookie='x=y',Origin='https://127.0.0.1:17475'); T('https cookie is Secure','Secure' in (h['Set-Cookie'] or ''))
+j2=h['Set-Cookie'].split(';')[0]
+s,h,_=req('/account',{'old':'nope','pass':'another-pass-1','again':'another-pass-1'}); T('change needs old password',s==200 and True)
+s,h,_=req('/account',{'old':W,'pass':'another-pass-1','again':'another-pass-1'}); T('password changed',s==303); jar=h['Set-Cookie'].split(';')[0]
+T('others signed out',req('/',cookie=j2)[0]==303 and req('/')[0]==200)
+req('/account',{'old':'another-pass-1','pass':W,'again':W}); 
+s,h,_=req('/login',dict(user='demo',**{'pass':W}),cookie='x=y'); jar=h['Set-Cookie'].split(';')[0]
+# settings
+T('bad qbit address','own network' in req('/settings/client',dict(url='http://box.example.org',user='x',**{'pass':'y'}))[2])
+T('client saved',req('/settings/client',dict(url='http://127.0.0.1:18080',user='demo',**{'pass':'demo-only'}))[0]==303)
+req('/settings/add',dict(name='demo',url='https://localhost:9443'))
+F=dict(min_gb=0,max_gb=15,max_per_day=20,must='',never='CAM',freeleech_only='1',days=7,extra_h=12,ratio='2.0',rule='days'); T('filter saved',req('/filters/demo',F)[0]==303)
+T('tracker on',req('/settings/tracker/demo',dict(url='https://localhost:9443',token='demo-token',poll_s=60,enabled='1'))[0]==303)
+req('/settings/app',dict(grab='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_gb=250,stuck_h=24))
+req('/settings/test-client',{}); T('client test',until(lambda:'qBittorrent works' in req('/settings?tab=client')[2]) is not None)
+req('/settings/test-tracker/demo',{}); T('tracker test',until(lambda:'demo works' in req('/settings?tab=indexers')[2]) is not None)
+T('secrets never shown',not any(x in req(p)[2] for p in('/settings?tab=client','/settings?tab=indexers','/logs','/settings?tab=account') for x in('demo-only','demo-token')))
+T('numbers from qBittorrent',until(lambda:'412.0 GB free' in req('/')[2],70) is not None)
+T('others\' torrents hidden','Not.Ours' not in req('/')[2] and 'Sintel' in req('/')[2])
+# announces
+T('empty room form is explained','first fill in' in req('/settings/signin',{})[2])
+req('/settings/room',dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo',tracker='demo'))
+req('/settings/signin',{}); T('code shown',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('approve')
+T('listening',until(lambda:'>listening<' in req('/')[2],25) is not None)
+i=ctl(dict(name='Agent.327.2017.2160p.WEB-DL.HEVC',gb=4.4)).decode().strip('"')
+room('say',**{'from':'@bot:test','body':f'[Demo] [NEW] someone has uploaded Agent.327.2017.2160p.WEB-DL.HEVC grab it now! [Category: Movie] [Type: WEB-DL] [Size: 4.4 GiB] [Freeleech: 100%] [Link: https://localhost:9443/torrents/{i}]'})
+T('announce grabbed',(x:=until(lambda:'Agent.327' in str(st()['grabs']),15)) is not None,f'{x}s')
+ctl(dict(name='Glass.Half.2015.1080p.WEB.H264',gb=.9,free='0'))
+s,h,_=req('/logout',{}); T('sign out',s==303 and req('/')[0]==303)
+print(sp.run(['systemctl','show','vdemo','-p','MemoryPeak'],capture_output=True,text=True).stdout.strip(), sp.run("ps -o rss= -p $(systemctl show -p MainPID --value vdemo)",shell=True,capture_output=True,text=True).stdout.strip(),'KB')
+for k in range(5): s,_,b=req('/login',dict(user='demo',**{'pass':'bad-password'}),cookie='x=y')
+s,_,b=req('/login',dict(user='demo',**{'pass':W}),cookie='x=y'); T('locked after 5 tries',s==429 and 'Wait' in b)

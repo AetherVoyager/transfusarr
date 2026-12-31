@@ -1,0 +1,240 @@
+/// Listens to the tracker's Matrix announce room. Sign-in uses a code the user approves in a browser,
+/// so transfusarr never sees a password. Only this file's thread reads or writes the saved sign-in.
+namespace transfusarr
+
+pub const SIGNIN: str = "matrix.json"
+priv const DEVICE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+@derive(std.Json)
+pub struct Signin {
+    pub homeserver: str
+    pub client_id: str
+    pub token_endpoint: str
+    pub access: str
+    pub refresh: str = ""
+    /// Unix seconds; 0 = does not expire.
+    pub expires: u64 = 0
+    pub user: str = ""
+}
+
+@derive(std.Json)
+pub struct AuthMeta {
+    pub token_endpoint: str
+    pub registration_endpoint: str
+    pub device_authorization_endpoint: str
+}
+
+@derive(std.Json)
+pub struct Registered { pub client_id: str }
+
+@derive(std.Json)
+pub struct DeviceCode {
+    pub device_code: str
+    pub user_code: str
+    pub verification_uri: str
+    pub verification_uri_complete: str = ""
+    pub expires_in: u64
+    pub interval: u64 = 5
+}
+
+@derive(std.Json)
+pub struct TokenReply {
+    pub access_token: str = ""
+    pub refresh_token: str = ""
+    pub expires_in: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct WhoAmI { pub user_id: str }
+
+@derive(std.Json)
+pub struct Joined { pub room_id: str }
+
+@derive(std.Json)
+pub struct Relates { pub rel_type: str = "" }
+
+@derive(std.Json)
+pub struct Content {
+    pub msgtype: Option<str> = .None
+    pub body: Option<str> = .None
+    @std.Json(rename: "m.relates_to")
+    pub relates: Option<Relates> = .None
+}
+
+@derive(std.Json)
+pub struct Event {
+    @std.Json(rename: "type")
+    pub kind: str
+    pub sender: str = ""
+    pub origin_server_ts: u64 = 0
+    pub content: Content
+}
+
+@derive(std.Json)
+pub struct Timeline { pub events: Vec<Event> = [] }
+
+@derive(std.Json)
+pub struct RoomNews { pub timeline: Timeline = Timeline {} }
+
+@derive(std.Json)
+pub struct Rooms { pub join: Option<std.Map<str, RoomNews>> = .None }
+
+@derive(std.Json)
+pub struct SyncReply {
+    pub next_batch: str
+    pub rooms: Option<Rooms> = .None
+}
+
+/// Keys only go to https, except to a test server on this machine.
+pub fn is_safe_url(u: str) -> bool {
+    u.starts_with("https://") || u.starts_with("http://127.0.0.1:")
+}
+
+/// For qBittorrent: https, or plain http to this machine, a private address or a bare host name (a container).
+pub fn is_near_url(u: str) -> bool {
+    if u.starts_with("https://") { return true }
+    if !u.starts_with("http://") { return false }
+    let rest: str = u[7..u.len()].clone()
+    let site: str = rest.split("/")[0].clone()
+    let host: str = site.split(":")[0].clone()
+    if host.is_empty() || host.contains("@") { return false }
+    if !host.contains(".") { return true }
+    let n: Vec<u64> = []
+    for p in host.split(".") { n.push(std.num.parse_u64(p) catch { _ => return false }) }
+    n.len() == 4 && (n[0] == 127 || n[0] == 10 || (n[0] == 192 && n[1] == 168) || (n[0] == 172 && n[1] >= 16 && n[1] <= 31) || (n[0] == 100 && n[1] >= 64 && n[1] <= 127))
+}
+
+pub fn form(pairs: Vec<(str, str)>) -> str {
+    let s = ""
+    for p in pairs {
+        if !s.is_empty() { s.push("&") }
+        s.push(p.0)
+        s.push("=")
+        std.url.encode_component(mut s, p.1)
+    }
+    s
+}
+
+priv fn post_form(url: str, pairs: Vec<(str, str)>) -> http.ClientResponse needs { http.Client } fails { Oops } {
+    if !is_safe_url(url) { fail Oops { why: "sign-in server is not https" } }
+    let req = http.ClientRequest.post(url).with_text_body(form(pairs)).with_timeout(secs(30))
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    send("Matrix sign-in", move req)?
+}
+
+priv fn token_reply(r: http.ClientResponse) -> TokenReply fails { Oops } {
+    std.json.decode<TokenReply>(body_text("Matrix sign-in", r)?) catch { _ => fail Oops { why: "Matrix sign-in answered ${r.status}" } }
+}
+
+pub fn read_meta(text: str) -> AuthMeta fails { Oops } {
+    std.json.decode<AuthMeta>(text) catch { _ => fail Oops { why: "Matrix server does not offer sign-in by code" } }
+}
+
+/// Registers transfusarr as an app and asks for a code.
+pub fn start_signin(m: Matrix, device: str) -> (AuthMeta, str, DeviceCode) needs { http.Client } fails { Oops } {
+    if !is_safe_url(m.homeserver) { fail Oops { why: "homeserver must start with https://" } }
+    let r = send("Matrix", http.ClientRequest.get("${m.homeserver}/_matrix/client/v1/auth_metadata").with_timeout(secs(30)))?
+    if r.status != 200 { fail Oops { why: "Matrix answered ${r.status}" } }
+    let meta = read_meta(body_text("Matrix", r)?)?
+    if !is_safe_url(meta.registration_endpoint) { fail Oops { why: "sign-in server is not https" } }
+    let app = "{\"client_name\":\"transfusarr\",\"client_uri\":\"https://blood-lang.org/\",\"grant_types\":[\"$DEVICE_GRANT\",\"refresh_token\"],\"response_types\":[],\"token_endpoint_auth_method\":\"none\",\"application_type\":\"native\"}"
+    let reg = send("Matrix sign-in", http.ClientRequest.post(meta.registration_endpoint).with_json_body(app).with_timeout(secs(30)))?
+    if reg.status != 200 && reg.status != 201 { fail Oops { why: "Matrix sign-in refused to register transfusarr (${reg.status})" } }
+    let got = std.json.decode<Registered>(body_text("Matrix sign-in", reg)?) catch { _ => fail Oops { why: "Matrix sign-in reply not understood" } }
+    let scope = "urn:matrix:client:api:* urn:matrix:client:device:$device"
+    let d = post_form(meta.device_authorization_endpoint, [("client_id", got.client_id.clone()), ("scope", scope)])?
+    if d.status != 200 { fail Oops { why: "Matrix sign-in gave no code (${d.status})" } }
+    let code = std.json.decode<DeviceCode>(body_text("Matrix sign-in", d)?) catch { _ => fail Oops { why: "Matrix sign-in reply not understood" } }
+    (meta, got.client_id.clone(), code)
+}
+
+/// None while the user has not approved the code yet; `slow` asks for longer pauses.
+pub fn poll_signin(m: Matrix, meta: AuthMeta, client_id: str, device_code: str, now: u64, mut slow: bool) -> Option<Signin> needs { http.Client } fails { Oops } {
+    let r = post_form(meta.token_endpoint, [("grant_type", DEVICE_GRANT.clone()), ("device_code", device_code.clone()), ("client_id", client_id.clone())])?
+    let t = token_reply(r)?
+    if t.error == "authorization_pending" { return .None }
+    if t.error == "slow_down" { slow = true; return .None }
+    if t.error == "access_denied" { fail Oops { why: "sign-in was declined" } }
+    if t.error == "expired_token" { fail Oops { why: "the code expired; start again" } }
+    if r.status != 200 || t.access_token.is_empty() { fail Oops { why: "Matrix sign-in failed (${r.status})" } }
+    .Some(Signin {
+        homeserver: m.homeserver.clone(),
+        client_id: client_id.clone(),
+        token_endpoint: meta.token_endpoint.clone(),
+        access: t.access_token.clone(),
+        refresh: t.refresh_token.clone(),
+        expires: if t.expires_in == 0 { 0 } else { now + t.expires_in },
+    })
+}
+
+pub const SIGNED_OUT: str = "Matrix sign-in is no longer valid; sign in again"
+
+pub fn renew(s: Signin, now: u64) -> Signin needs { http.Client } fails { Oops } {
+    if s.refresh.is_empty() { fail Oops { why: SIGNED_OUT.clone() } }
+    let r = post_form(s.token_endpoint, [("grant_type", "refresh_token"), ("refresh_token", s.refresh.clone()), ("client_id", s.client_id.clone())])?
+    if r.status >= 500 || r.status == 429 { fail Oops { why: "Matrix sign-in answered ${r.status}" } }
+    let t = token_reply(r)?
+    if t.error == "invalid_grant" || r.status == 401 { fail Oops { why: SIGNED_OUT.clone() } }
+    if r.status != 200 || t.access_token.is_empty() { fail Oops { why: "Matrix token renewal failed (${r.status})" } }
+    Signin {
+        access: t.access_token.clone(),
+        refresh: if t.refresh_token.is_empty() { s.refresh.clone() } else { t.refresh_token.clone() },
+        expires: if t.expires_in == 0 { 0 } else { now + t.expires_in },
+        ..s.clone()
+    }
+}
+
+pub const TOKEN_REJECTED: str = "Matrix rejected the token"
+
+priv fn authed(move req: http.ClientRequest, s: Signin) -> str needs { http.Client } fails { Oops } {
+    let ready = (move req).with_bearer(s.access) catch { _ => fail Oops { why: "bad request" } }
+    let r = send("Matrix", move ready)?
+    if r.status == 401 { fail Oops { why: TOKEN_REJECTED.clone() } }
+    if r.status == 403 { fail Oops { why: "Matrix refused access to the announce room; join it once with your own Matrix app" } }
+    if r.status != 200 { fail Oops { why: "Matrix answered ${r.status}" } }
+    body_text("Matrix", r)?
+}
+
+pub fn whoami(s: Signin) -> str needs { http.Client } fails { Oops } {
+    let text = authed(http.ClientRequest.get("${s.homeserver}/_matrix/client/v3/account/whoami").with_timeout(secs(30)), s)?
+    let w = std.json.decode<WhoAmI>(text) catch { _ => fail Oops { why: "Matrix reply not understood" } }
+    w.user_id.clone()
+}
+
+/// Joining a room again is harmless and turns the #name into the room's id.
+pub fn join(s: Signin, room: str) -> str needs { http.Client } fails { Oops } {
+    let path = ""
+    std.url.encode_component(mut path, room)
+    let text = authed(http.ClientRequest.post("${s.homeserver}/_matrix/client/v3/join/$path").with_json_body("{}").with_timeout(secs(60)), s)?
+    let j = std.json.decode<Joined>(text) catch { _ => fail Oops { why: "Matrix reply not understood" } }
+    j.room_id.clone()
+}
+
+/// Waits up to 30 seconds for news in the room.
+pub fn listen(s: Signin, room_id: str, since: str) -> SyncReply needs { http.Client } fails { Oops } {
+    let first = since.is_empty()
+    let none = "{\"types\":[]}"
+    let limit = if first { "1" } else { "100" }
+    let filter = "{\"presence\":$none,\"account_data\":$none,\"room\":{\"rooms\":[${std.json.encode<str>(room_id)}],\"account_data\":$none,\"ephemeral\":$none,\"state\":$none,\"timeline\":{\"limit\":$limit,\"types\":[\"m.room.message\"]}}}"
+    let q: Vec<(str, str)> = [("filter", filter), ("set_presence", "offline"), ("timeout", if first { "0" } else { "30000" })]
+    if !first { q.push(("since", since.clone())) }
+    let text = authed(http.ClientRequest.get("${s.homeserver}/_matrix/client/v3/sync?${form(q)}").with_timeout(secs(75)), s)?
+    std.json.decode<SyncReply>(text) catch { _ => fail Oops { why: "Matrix news not understood" } }
+}
+
+/// The announces in a reply: right room, right sender, plain message, not an edit.
+pub fn announces(m: Matrix, room_id: str, r: SyncReply) -> Vec<Ann> {
+    let out: Vec<Ann> = []
+    let .Some(rooms) = r.rooms else { return out }
+    let .Some(joined) = rooms.join else { return out }
+    let news = joined.get(room_id) catch { _ => return out }
+    for e in news.timeline.events {
+        if e.kind != "m.room.message" || e.sender != m.sender { continue }
+        if e.content.relates is .Some(rel) { if rel.rel_type == "m.replace" { continue } }
+        let kind = e.content.msgtype ?? ""
+        if kind != "m.text" && kind != "m.notice" { continue }
+        if parse_announce(m, e.content.body ?? "", e.origin_server_ts) is .Some(a) { out.push(a) }
+    }
+    out
+}

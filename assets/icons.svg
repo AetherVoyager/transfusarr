@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="dashboard" viewBox="0 0 20 20"><path d="M10 2.5C8.5 6 4.5 8.7 4.5 12.200a5.5 5.5 0 0 0 11 0C15.5 8.7 11.5 6 10 2.500ZM7 12.500a3 3 0 0 0 3 3"/></symbol>
+<symbol id="releases" viewBox="0 0 20 20"><path d="M10 3v9m0 0 3.5-3.500M10 12 6.5 8.500M3.5 13v3.500h13V13"/></symbol>
+<symbol id="filters" viewBox="0 0 20 20"><path d="M3 4.500h14l-5.5 6.500v5l-3-1.500V11L3 4.500Z"/></symbol>
+<symbol id="stats" viewBox="0 0 20 20"><path d="M3.5 16.500h13M6 13.500V9M10 13.500V4M14 13.500V7"/></symbol>
+<symbol id="settings" viewBox="0 0 20 20"><path d="M3 6h7m4 0h3M3 14h3m4 0h7M12 4v4M8 12v4"/></symbol>
+<symbol id="log" viewBox="0 0 20 20"><path d="M4 4.500h12M4 8.200h9M4 11.800h12M4 15.500h6"/></symbol>
+<symbol id="keep" viewBox="0 0 20 20"><path d="M5.5 9V6.500a4.5 4.5 0 0 1 9 0V9M4 9h12v7.500H4V9Z"/></symbol>
+<symbol id="remove" viewBox="0 0 20 20"><path d="M4 5.500h12M8 5.500V3.500h4v2M5.5 5.500l.7 11h7.600l.7-11M8.5 8.500v5M11.5 8.500v5"/></symbol>
+<symbol id="out" viewBox="0 0 20 20"><path d="M8 3.500H4v13h4M8.5 10H17m0 0-3-3m3 3-3 3"/></symbol>
+<symbol id="ok" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
+<symbol id="alert" viewBox="0 0 20 20"><path d="M10 3 2.5 16.500h15L10 3Zm0 5v4m0 2.200v.1"/></symbol>
+</defs></svg>

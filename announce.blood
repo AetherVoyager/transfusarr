@@ -1,0 +1,74 @@
+/// Reads announce lines, as UNIT3D's chat bot writes them:
+/// [Demo] [NEW] someone has uploaded NAME grab it now! [Category: ..] [Size: 9.4 GiB] [Freeleech: 0%] .. [Link: https://site/torrents/123]
+namespace transfusarr
+
+pub struct Ann {
+    pub tracker: str
+    pub id: str
+    pub name: str
+    /// Rounded by the announcer; the tracker's own number decides.
+    pub size: u64
+    pub free: bool
+    /// When the message was sent, in ms.
+    pub at_ms: u64
+}
+
+/// The text between `open` and the next `close`.
+pub fn between(s: str, open: str, close: str) -> Option<str> {
+    let from = (s.find(open) catch { _ => return .None }) + open.len()
+    let to = s.find_from(close, from) catch { _ => return .None }
+    let part: str = s[from..to].clone()
+    .Some(move part)
+}
+
+/// "9.4 GiB" in bytes; 0 when it is not a size.
+pub fn parse_size(s: str) -> u64 {
+    let p = s.trim().split(" ")
+    if p.len() != 2 { return 0 }
+    let n = std.num.parse_f64(p[0]) ?? 0.0
+    let unit: f64 = match p[1] {
+        "TiB" => 1_099_511_627_776.0,
+        "GiB" => 1_073_741_824.0,
+        "MiB" => 1_048_576.0,
+        "KiB" => 1024.0,
+        _ => 0.0,
+    }
+    let v = n * unit
+    if v > 0.0 && v < 1.0e15 { v.to_u64() } else { 0 }
+}
+
+pub fn is_number(s: str) -> bool {
+    if s.is_empty() || s.len() > 12 { return false }
+    let b: [u8] = s
+    for c in b { if c < '0' || c > '9' { return false } }
+    true
+}
+
+/// A message is one announce even when it is wrapped over several lines.
+pub fn one_line(body: str) -> str {
+    let out = ""
+    for l in body.replace("\u{a0}", " ").lines() {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(t)
+    }
+    out
+}
+
+pub fn parse_announce(m: Matrix, body: str, at_ms: u64) -> Option<Ann> {
+    let line = one_line(body)
+    if !line.starts_with("[${m.label}] [NEW] ") { return .None }
+    let .Some(name) = between(line, " has uploaded ", " grab it now!") else { return .None }
+    let .Some(link) = between(line, "[Link: ", "]") else { return .None }
+    let .Some(id) = between("$link]", "/torrents/", "]") else { return .None }
+    if name.is_empty() || !is_number(id) { return .None }
+    .Some(Ann {
+        tracker: m.tracker.clone(),
+        id: id,
+        name: name,
+        size: parse_size(between(line, "[Size: ", "]") ?? ""),
+        free: (between(line, "[Freeleech: ", "]") ?? "") == "100%",
+        at_ms: at_ms,
+    })
+}

@@ -1,0 +1,24 @@
+[Unit]
+Description=Transfusarr: grabs, seeds and removes torrents
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+StateDirectory=transfusarr
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/transfusarr
+ExecStart=/usr/local/bin/transfusarr --listen 127.0.0.1:7475
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+MemoryMax=150M
+MemorySwapMax=0
+
+[Install]
+WantedBy=multi-user.target
