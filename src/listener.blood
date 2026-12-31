@@ -1,111 +1,244 @@
-/// The announce thread: signs in, stays in the room, and hands announces to the engine.
+/// Keeps one Matrix listener per tracker: signs in, stays in the room, and hands announces to the engine.
 namespace transfusarr
 
-priv fn load_signin() -> Option<Signin> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(SIGNIN) catch { _ => return .None }
+/// What the page shows about one tracker's Matrix room.
+pub struct RoomNow {
+    pub name: str
+    pub state: str = "connecting"
+    pub problem: str = ""
+    /// Shown while the user has to approve a sign-in.
+    pub code: str = ""
+    pub link: str = ""
+    pub heard: u64 = 0
+    pub count: u64 = 0
+    pub ok_at: u64 = 0
+    /// The settings this listener was started with, and whether it should end.
+    pub key: str = ""
+    pub stop: bool = false
+    pub by_number: bool = false
+    pub matrix: Matrix = Matrix {}
+    /// Whether a task has taken this listener on.
+    pub taken: bool = false
+}
+
+priv fn load_signin(name: str) -> Option<Signin> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(signin_file(name)) catch { _ => return .None }
     let s: Option<Signin> = try std.json.decode<Signin>(text)
     s
 }
 
-priv fn save_signin(s: Signin) needs { std.sys.Fs } fails { Oops } {
-    std.sys.Fs.write_atomic(SIGNIN, std.json.encode(s)) catch { _ => fail Oops { why: "cannot save the Matrix sign-in" } }
+priv fn save_signin(name: str, s: Signin) needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.write_atomic(signin_file(name), std.json.encode(s)) catch { _ => fail Oops { why: "cannot save the Matrix sign-in" } }
 }
 
-priv fn set_room(hub: std.sync.Shared<std.sync.Mutex<Live>>, room: str, problem: str) {
-    std.sync.Shared.with_mutex(hub, { mut l => l.room = room.clone(); l.room_problem = problem.clone() })
+priv fn set_room(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, state: str, problem: str, code: str, link: str) {
+    std.sync.Shared.with_mutex(hub, { mut l =>
+        for i in 0..l.rooms.len() {
+            if l.rooms[i].name != name { continue }
+            l.rooms[i].state = state.clone()
+            l.rooms[i].problem = problem.clone()
+            l.rooms[i].code = code.clone()
+            l.rooms[i].link = link.clone()
+        }
+    })
+}
+
+priv fn room_stopped(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str) -> bool {
+    std.sync.Shared.with_mutex(hub, { l =>
+        let end = true
+        for x in l.rooms { if x.name == name { end = x.stop } }
+        end
+    })
 }
 
 /// Shows the code on the page and waits for the user's approval.
-priv fn sign_in(hub: std.sync.Shared<std.sync.Mutex<Live>>, m: Matrix) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Oops } {
-    set_room(hub, "asking for a code", "")
+priv fn sign_in(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, m: Matrix) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Oops } {
+    set_room(hub, name, "asking for a code", "", "", "")
     let (meta, client_id, code) = start_signin(m, "TRANSFUSARR${std.sys.Clock.wall().ns / 1_000_000}")?
     let link = if code.verification_uri_complete.is_empty() { code.verification_uri.clone() } else { code.verification_uri_complete.clone() }
     if !is_safe_url(link) { fail Oops { why: "sign-in link is not https" } }
-    std.sync.Shared.with_mutex(hub, { mut l => l.room = "waiting for your approval"; l.code = code.user_code.clone(); l.link = link.clone() })
+    set_room(hub, name, "waiting for your approval", "", code.user_code, link)
     let until = now_s() + code.expires_in
     let pause = std.num.max<u64>(code.interval, 1)
     while now_s() < until {
         nap((pause * 1000).to_i64())
+        if room_stopped(hub, name) { return }
         let slow = false
         let got = poll_signin(m, meta, client_id, code.device_code, now_s(), mut slow)?
         if slow { pause += 5 }
         if got is .Some(s) {
             let full = Signin { user: whoami(s)?, ..s.clone() }
-            save_signin(full)?
-            say("Matrix: signed in")
+            save_signin(name, full)?
+            say("$name: Matrix: signed in")
             return
         }
     }
     fail Oops { why: "the code expired; start again" }
 }
 
-pub fn listen_forever(hub: std.sync.Shared<std.sync.Mutex<Live>>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let room_name = ""
+/// Whether the saved settings are still those this listener was started with.
+priv fn is_current(name: str, by_number: bool, m: Matrix) -> bool needs { std.sys.Fs } {
+    let c = load_config() catch { _ => return false }
+    for t in c.trackers {
+        if t.name == name { return t.enabled && t.matrix.enabled && (t.kind == "unit3d") == by_number && std.json.encode(t.matrix) == std.json.encode(m) }
+    }
+    false
+}
+
+/// One tracker's room, until its settings change or the user disconnects it.
+priv fn stay_in_room(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, by_number: bool, m: Matrix) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let room_id = ""
     let since = ""
     let wait: i64 = 2000
     // A sign-in the server no longer accepts: do nothing until the user signs in again.
     let dead = false
     let last = ""
-    while true {
-        let (signin, signout) = std.sync.Shared.with_mutex(hub, { mut l =>
-            let both = (l.want_signin, l.want_signout)
-            l.want_signin = false
-            l.want_signout = false
-            both
-        })
-        let cfg = load_config() catch { _ => { nap(2000); continue } }
-        let m = cfg.matrix.clone()
-        if signout { std.sys.Fs.remove(SIGNIN) catch { _ => {} }; since = ""; room_id = "" }
-        if signin {
-            let r: Result<(), Oops> = try sign_in(hub, m)
-            std.sync.Shared.with_mutex(hub, { mut l => l.code = ""; l.link = "" })
+    while !room_stopped(hub, name) {
+        if std.sync.Shared.with_mutex(hub, { l => l.want_signin.contains(name) }) {
+            // With changed settings this listener is about to end: the next one signs in.
+            if !is_current(name, by_number, m) { nap(250); continue }
+            std.sync.Shared.with_mutex(hub, { mut l => l.want_signin.retain({ n => n != name }) })
+            let r: Result<(), Oops> = try sign_in(hub, name, m)
             dead = false
             since = ""
             room_id = ""
-            if r is .Err(e) { say("Matrix: ${e.why}"); set_room(hub, "not signed in", e.why); dead = true; continue }
+            if r is .Err(e) { say("$name: Matrix: ${e.why}"); set_room(hub, name, "not signed in", e.why, "", ""); dead = true }
+            continue
         }
-        if !m.enabled { set_room(hub, "off", ""); nap(1000); continue }
         if dead { nap(1000); continue }
-        let .Some(s) = load_signin() else { set_room(hub, "not signed in", ""); nap(1000); continue }
-        if s.homeserver != m.homeserver { set_room(hub, "not signed in", "signed in to another Matrix server"); nap(1000); continue }
-        if room_name != m.room { room_name = m.room.clone(); room_id = ""; since = "" }
+        let .Some(s) = load_signin(name) else { set_room(hub, name, "not signed in", "", "", ""); nap(1000); continue }
+        if s.homeserver != m.homeserver { set_room(hub, name, "not signed in", "signed in to another Matrix server", "", ""); nap(1000); continue }
         let step: Result<(), Oops> = try {
-            if s.expires != 0 && now_s() + 60 >= s.expires { s = renew(s, now_s())?; save_signin(s)? }
-            if room_id.is_empty() { set_room(hub, "connecting", ""); room_id = join(s, m.room)? }
+            if s.expires != 0 && now_s() + 60 >= s.expires { s = renew(s, now_s())?; save_signin(name, s)? }
+            if room_id.is_empty() { set_room(hub, name, "connecting", "", "", ""); room_id = join(s, m.room)? }
             let reply = listen(s, room_id, since)?
             if !since.is_empty() {
-                let news = announces(m, room_id, reply)
-                if !news.is_empty() {
-                    let t = now_s()
-                    std.sync.Shared.with_mutex(hub, { mut l =>
-                        l.heard = t
-                        l.heard_count += news.len()
+                let news = announces(name, m, room_id, reply)
+                // Without a number the engine looks at the tracker's list: a feed numbers its releases differently.
+                if !by_number { for i in 0..news.len() { news[i].id = "" } }
+                let t = now_s()
+                std.sync.Shared.with_mutex(hub, { mut l =>
+                    for i in 0..l.rooms.len() {
+                        if l.rooms[i].name != name || l.rooms[i].stop || news.is_empty() { continue }
+                        l.rooms[i].heard = t
+                        l.rooms[i].count += news.len()
                         for a in news { if l.inbox.len() < 500 { l.inbox.push(a.clone()) } }
-                    })
-                }
+                    }
+                })
             }
             since = reply.next_batch.clone()
         }
         match step {
             .Ok(_) => {
-                if last != "ok" { say("Matrix: listening in ${m.room}"); last = "ok" }
-                set_room(hub, "listening", "")
+                if last != "ok" { say("$name: Matrix: listening in ${m.room}"); last = "ok" }
+                set_room(hub, name, "listening", "", "", "")
                 let t = now_s()
-                std.sync.Shared.with_mutex(hub, { mut l => l.room_ok = t })
+                std.sync.Shared.with_mutex(hub, { mut l => for i in 0..l.rooms.len() { if l.rooms[i].name == name { l.rooms[i].ok_at = t } } })
                 wait = 2000
             },
             .Err(e) => {
                 let why = e.why.clone()
                 if why == TOKEN_REJECTED {
-                    let again: Result<(), Oops> = try { let fresh = renew(s, now_s())?; save_signin(fresh)? }
+                    let again: Result<(), Oops> = try { let fresh = renew(s, now_s())?; save_signin(name, fresh)? }
                     match again { .Ok(_) => { nap(1000); continue }, .Err(x) => { why = x.why.clone() } }
                 }
                 if why == SIGNED_OUT { dead = true }
-                if why != last { say("Matrix: $why"); last = why.clone() }
-                set_room(hub, if dead { "not signed in" } else { "reconnecting" }, why)
+                if why != last { say("$name: Matrix: $why"); last = why.clone() }
+                set_room(hub, name, if dead { "not signed in" } else { "reconnecting" }, why, "", "")
                 if !dead { nap(wait); wait = std.num.min<i64>(wait * 2, 60_000) }
             },
         }
+    }
+    std.sync.Shared.with_mutex(hub, { mut l => l.rooms.retain({ x => x.name != name }) })
+}
+
+/// A new task picks up the next room nobody has taken yet.
+priv fn take_room_on(hub: std.sync.Shared<std.sync.Mutex<Live>>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let mine: Option<RoomNow> = std.sync.Shared.with_mutex(hub, { mut l =>
+        let got: Option<RoomNow> = .None
+        for i in 0..l.rooms.len() { if got is .None && !l.rooms[i].taken { l.rooms[i].taken = true; got = .Some(l.rooms[i].clone()) } }
+        got
+    })
+    if mine is .Some(x) { stay_in_room(hub, x.name, x.by_number, x.matrix) }
+}
+
+/// Deletes the sign-ins the user gave up, once their listener has ended and cannot write them again.
+priv fn forget_signins(hub: std.sync.Shared<std.sync.Mutex<Live>>) needs { std.sys.Fs } {
+    let gone: Vec<str> = std.sync.Shared.with_mutex(hub, { mut l =>
+        let out: Vec<str> = []
+        let names = l.leaving.clone()
+        for n in names {
+            let busy = false
+            for i in 0..l.rooms.len() { if l.rooms[i].name == n { l.rooms[i].stop = true; busy = true } }
+            if !busy { out.push(n.clone()) }
+        }
+        out
+    })
+    // One that cannot be deleted stays on the list and is tried again.
+    let done: Vec<str> = []
+    for n in gone { if drop_signin(signin_file(n)) { done.push(n.clone()) } }
+    if done.is_empty() { return }
+    std.sync.Shared.with_mutex(hub, { mut l => l.leaving.retain({ n => !done.contains(n) }) })
+}
+
+/// Deletes a saved sign-in; true once it is gone.
+priv fn drop_signin(file: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(file) catch { _ => {} }
+    !(std.sys.Fs.exists(file) catch { _ => true })
+}
+
+/// Whether a file is the sign-in of a tracker that is gone or whose Matrix is off.
+pub fn is_left_over(c: Config, file: str) -> bool {
+    if !file.starts_with("matrix-") || !file.ends_with(".json") { return false }
+    for t in c.trackers { if t.matrix.enabled && signin_file(t.name) == file { return false } }
+    true
+}
+
+/// Runs once at the start: a sign-out may have been cut short by a restart.
+pub fn sweep_signins() needs { std.sys.Fs, std.sys.Stdio } {
+    let known = std.sys.Fs.exists(CONFIG) catch { _ => return }
+    if !known { return }
+    // Settings that cannot be read say nothing about what may go.
+    let c = load_config() catch { _ => return }
+    let files = std.sys.Fs.list(".") catch { _ => return }
+    for f in files {
+        if !is_left_over(c, f.name) { continue }
+        say(if drop_signin(f.name) { "Matrix: deleted ${f.name}, which is no longer used" } else { "cannot delete ${f.name}" })
+    }
+}
+
+/// Starts a listener for every tracker that wants one, and ends those whose settings changed.
+pub fn rooms_forever(hub: std.sync.Shared<std.sync.Mutex<Live>>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    scope {
+        // One small entry for every listener ever started; only a change of settings starts another.
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while !std.tasks.scope_cancelled() {
+            forget_signins(hub)
+            let cfg = load_config() catch { _ => { nap(2000); continue } }
+            let now = now_s()
+            let wanted: Vec<RoomNow> = []
+            for t in cfg.trackers {
+                if !t.enabled || !t.matrix.enabled || bad_room(t.matrix) is .Some(_) { continue }
+                wanted.push(RoomNow { name: t.name.clone(), ok_at: now, key: "${t.name} ${t.kind} ${std.json.encode(t.matrix)}", by_number: t.kind == "unit3d", matrix: t.matrix.clone() })
+            }
+            let fresh: u64 = std.sync.Shared.with_mutex(hub, { mut l =>
+                for i in 0..l.rooms.len() {
+                    let keep = false
+                    for w in wanted { if w.key == l.rooms[i].key { keep = true } }
+                    if !keep { l.rooms[i].stop = true }
+                }
+                let n: u64 = 0
+                for w in wanted {
+                    // Its old sign-in is still to be deleted.
+                    let have = l.leaving.contains(w.name)
+                    for x in l.rooms { if x.name == w.name { have = true } }
+                    if !have { l.rooms.push(w.clone()); n += 1 }
+                }
+                n
+            })
+            for _ in 0..fresh { tasks.push_linear(fork { take_room_on(hub) }) }
+            nap(1000)
+        }
+        Vec.drain_with(move tasks) { move t => (move t).join_ok() }
     }
 }

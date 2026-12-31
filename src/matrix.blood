@@ -1,8 +1,19 @@
-/// Listens to the tracker's Matrix announce room. Sign-in uses a code the user approves in a browser,
-/// so transfusarr never sees a password. Only this file's thread reads or writes the saved sign-in.
+/// Listens to a tracker's Matrix announce room. Sign-in uses a code the user approves in a browser,
+/// so transfusarr never sees a password. Each tracker has its own sign-in, used by one listener only.
 namespace transfusarr
 
-pub const SIGNIN: str = "matrix.json"
+/// The one sign-in of versions up to 0.2.5.
+pub const OLD_SIGNIN: str = "matrix.json"
+
+pub fn signin_file(tracker: str) -> str { "matrix-$tracker.json" }
+
+/// Why nothing can listen with these settings.
+pub fn bad_room(m: Matrix) -> Option<str> {
+    if m.homeserver.is_empty() || m.room.is_empty() || m.sender.is_empty() || m.label.is_empty() { return .Some("first fill in the Matrix server, room, announcer and label") }
+    if !is_safe_url(m.homeserver) { return .Some("the Matrix server must start with https://") }
+    .None
+}
+
 priv const DEVICE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
 
 @derive(std.Json)
@@ -91,7 +102,7 @@ pub fn is_safe_url(u: str) -> bool {
     u.starts_with("https://") || u.starts_with("http://127.0.0.1:")
 }
 
-/// For qBittorrent: https, or plain http to this machine, a private address or a bare host name (a container).
+/// For downloaders: https, or plain http to this machine, a private address or a bare host name (a container).
 pub fn is_near_url(u: str) -> bool {
     if u.starts_with("https://") { return true }
     if !u.starts_with("http://") { return false }
@@ -224,7 +235,7 @@ pub fn listen(s: Signin, room_id: str, since: str) -> SyncReply needs { http.Cli
 }
 
 /// The announces in a reply: right room, right sender, plain message, not an edit.
-pub fn announces(m: Matrix, room_id: str, r: SyncReply) -> Vec<Ann> {
+pub fn announces(tracker: str, m: Matrix, room_id: str, r: SyncReply) -> Vec<Ann> {
     let out: Vec<Ann> = []
     let .Some(rooms) = r.rooms else { return out }
     let .Some(joined) = rooms.join else { return out }
@@ -234,7 +245,7 @@ pub fn announces(m: Matrix, room_id: str, r: SyncReply) -> Vec<Ann> {
         if e.content.relates is .Some(rel) { if rel.rel_type == "m.replace" { continue } }
         let kind = e.content.msgtype ?? ""
         if kind != "m.text" && kind != "m.notice" { continue }
-        if parse_announce(m, e.content.body ?? "", e.origin_server_ts) is .Some(a) { out.push(a) }
+        if parse_announce(tracker, m, e.content.body ?? "", e.origin_server_ts) is .Some(a) { out.push(a) }
     }
     out
 }

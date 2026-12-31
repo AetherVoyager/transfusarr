@@ -2,7 +2,7 @@
 
 Needs demo.crt and demo.key in the working directory. All names are freely licensed films or Linux images.
 """
-import hashlib, json, random, re, ssl, threading, time, urllib.parse as up
+import hashlib, json, os, random, re, ssl, threading, time, urllib.parse as up
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GB = 1 << 30
@@ -37,6 +37,18 @@ for n, g in [("Elephants.Dream.2006.1080p.WEB.H264", 2.2), ("Caminandes.2013.108
     release(n, g)
 
 
+def content(i): return hashlib.sha256(i.encode()).digest() * 8192
+
+
+def torrent(i):
+    """A real little torrent, so that real clients take it too. Its content is content(i)."""
+    b = content(i)
+    pieces = b"".join(hashlib.sha1(b[k:k + 16384]).digest() for k in range(0, len(b), 16384))
+    url, name = os.environ.get("DEMO_ANNOUNCE", "http://127.0.0.1:1/announce").encode(), i.encode() + b".bin"
+    return (b"d8:announce%d:%s4:infod6:lengthi%de4:name%d:%s12:piece lengthi16384e6:pieces%d:%s7:privatei1eee"
+            % (len(url), url, len(b), len(name), name, len(pieces), pieces))
+
+
 class Base(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -63,7 +75,7 @@ class Tracker(Base):
                 if t["name"].startswith("Big.Buck"): t["num_complete"] = 2
             return self.out(200, {})
         if m := re.match(r"/torrent/download/(\d+)\.key$", p.path):
-            return self.out(200, b"d7:comment40:" + b"-" * 40 + b"4:infod4:name4:" + m[1].encode() + b"ee", "application/x-bittorrent")
+            return self.out(200, torrent(m[1]), "application/x-bittorrent")
         if p.path == "/1/api":  # what Prowlarr would answer
             if dict(up.parse_qsl(p.query)).get("apikey") != "feed-key": return self.out(401, "")
             rows = "".join(f'<item><title>{r["attributes"]["name"]}</title><guid>https://localhost:9443/torrents/{r["id"]}</guid><size>{int(r["attributes"]["size"])}</size><enclosure url="{r["attributes"]["download_link"]}" length="1" type="application/x-bittorrent" /><torznab:attr name="minimumseedtime" value="432000" /><torznab:attr name="downloadvolumefactor" value="0" /></item>' for r in RELEASES[::-1])
@@ -98,7 +110,7 @@ class Client(Base):
             return self.out(200, "Ok." if good else "Fails.", "text/plain", [("Set-Cookie", "SID=demo; path=/")] if good else [])
         if not self.ok(): return
         if self.path.endswith("torrents/add"):
-            i = re.search(rb"4:name4:(\d+)e", b)[1].decode()
+            i = re.search(rb"4:name\d+:(\d+)\.bin", b)[1].decode()
             r = next(r for r in RELEASES if r["id"] == i)["attributes"]
             add(r["name"], r["size"] / GB, left=r["size"] / GB * .8, state="downloading")
             assert b'name="tags"\r\n\r\ntransfusarr\r\n' in b

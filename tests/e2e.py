@@ -46,8 +46,13 @@ T('others signed out',req('/',cookie=j2)[0]==303 and req('/')[0]==200)
 req('/account',{'old':'another-pass-1','pass':W,'again':W}); 
 s,h,_=req('/login',dict(user='demo',**{'pass':W}),cookie='x=y'); jar=h['Set-Cookie'].split(';')[0]
 # settings
-T('bad qbit address','own network' in req('/settings/client',dict(url='http://box.example.org',user='x',**{'pass':'y'}))[2])
-T('client saved',req('/settings/client',dict(url='http://127.0.0.1:18080',user='demo',**{'pass':'demo-only'}))[0]==303)
+cl=lambda:json.load(open(D+'config.json')).get('clients',[]) if os.path.exists(D+'config.json') else []
+Q=dict(kind='qbittorrent',url='http://127.0.0.1:18080',user='demo',name='')
+req('/settings/add-client',dict(Q,**{'pass':'wrong'})); T('downloader with a wrong login is not added',until(lambda:'login was refused' in req('/settings?tab=client')[2]) is not None and not cl())
+req('/settings/add-client',dict(Q,**{'pass':'demo-only'})); T('downloader added after its test',until(lambda:'qbittorrent works' in req('/settings?tab=client')[2]) is not None and [c['name'] for c in cl()]==['qbittorrent'])
+req('/settings/add-client',dict(Q,**{'pass':'demo-only'})); T('the same name twice is refused',until(lambda:'already a downloader called' in req('/settings?tab=client')[2]) is not None and len(cl())==1)
+T('bad address','own network' in req('/settings/client/qbittorrent',dict(url='http://box.example.org',user='x',**{'pass':'y'}))[2])
+T('client saved',req('/settings/client/qbittorrent',dict(url='http://127.0.0.1:18080',user='demo',**{'pass':'demo-only'}))[0]==303)
 A=dict(pick='other',name='demo',url='https://localhost:9443',days=0)
 req('/settings/add',dict(A,token='nope')); T('tracker with a wrong key is not added',until(lambda:'demo failed: tracker' in req('/settings?tab=indexers')[2]) is not None and not json.load(open(D+'config.json'))['trackers'])
 req('/settings/add',dict(A,token='demo-token')); T('tracker added after its test',until(lambda:'demo works' in req('/settings?tab=indexers')[2]) is not None and [t['name'] for t in json.load(open(D+'config.json'))['trackers']]==['demo'])
@@ -61,8 +66,8 @@ req('/settings/test-tracker/demo',dict(url='https://localhost:9443',token='wrong
 req('/settings/test-tracker/demo',dict(url='https://localhost:9443',token='demo-token',poll_min=1)); T('working token is saved',until(lambda:'demo works' in req('/settings?tab=indexers')[2]) is not None and json.load(open(D+'config.json'))['trackers'][0]['token']=='demo-token')
 T('tracker on',req('/settings/tracker/demo',dict(url='https://localhost:9443',token='demo-token',poll_min=1,enabled='1'))[0]==303)
 req('/settings/app',dict(grab='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_gb=250,stuck_h=24))
-req('/settings/test-client',dict(url='http://127.0.0.1:18080',user='demo2',**{'pass':'demo-only'})); T('wrong login is not saved',until(lambda:'Nothing was saved' in req('/settings?tab=client')[2]) is not None and json.load(open(D+'config.json'))['qbit']['user']=='demo')
-req('/settings/test-client',dict(url='http://127.0.0.1:18080',user='demo',**{'pass':'demo-only'})); T('client test',until(lambda:'qBittorrent works' in req('/settings?tab=client')[2]) is not None)
+req('/settings/test-client/qbittorrent',dict(url='http://127.0.0.1:18080',user='demo2',**{'pass':'demo-only'})); T('wrong login is not saved',until(lambda:'Nothing was saved' in req('/settings?tab=client')[2]) is not None and cl()[0]['user']=='demo')
+req('/settings/test-client/qbittorrent',dict(url='http://127.0.0.1:18080',user='demo',**{'pass':'demo-only'})); T('client test',until(lambda:'qbittorrent works' in req('/settings?tab=client')[2]) is not None)
 req('/settings/test-tracker/demo',dict(url='https://localhost:9443',token='demo-token',poll_min=1,enabled='1')); T('tracker test',until(lambda:'demo works' in req('/settings?tab=indexers')[2]) is not None)
 T('secrets never shown',not any(x in req(p)[2] for p in('/settings?tab=client','/settings?tab=indexers','/logs','/settings?tab=account') for x in('demo-only','demo-token')))
 T('numbers from qBittorrent',until(lambda:'412.0 GB free' in req('/')[2],70) is not None)
@@ -76,13 +81,21 @@ T('removed once someone else seeds',(x:=until(lambda:any(d['name'].startswith('B
 T('others are kept','Sintel' in req('/')[2])
 req('/settings/app',dict(grab='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_gb=250,stuck_h=24))
 # announces
-T('empty room form is explained','first fill in' in req('/settings/signin',{})[2])
-req('/settings/room',dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo',tracker='demo'))
-req('/settings/signin',{}); T('code shown',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('approve')
+T('empty room form is explained','first fill in' in req('/settings/signin/demo',{})[2])
+M=dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo')
+req('/settings/signin/demo',M); T('code shown for the first settings',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('decline')
+T('declined sign-in is explained',until(lambda:'sign-in was declined' in req('/settings?tab=announce')[2],15) is not None); lost=0
+for k in range(4):
+    req('/settings/signin/demo',dict(M,label=f'Demo{k}')); seen=until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None; time.sleep(4)
+    lost+=not(seen and 'ABCD-EFGH' in req('/settings?tab=announce')[2]); room('decline'); until(lambda:'sign-in was declined' in req('/settings?tab=announce')[2],15)
+T('connecting with edited settings keeps the code',lost==0,lost)
+req('/settings/signin/demo',M); T('code shown',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('approve')
 T('listening',until(lambda:'>listening<' in req('/')[2],25) is not None)
 i=ctl(dict(name='Agent.327.2017.2160p.WEB-DL.HEVC',gb=4.4)).decode().strip('"')
 room('say',**{'from':'@bot:test','body':f'[Demo] [NEW] someone has uploaded Agent.327.2017.2160p.WEB-DL.HEVC grab it now! [Category: Movie] [Type: WEB-DL] [Size: 4.4 GiB] [Freeleech: 100%] [Link: https://localhost:9443/torrents/{i}]'})
 T('announce grabbed',(x:=until(lambda:'Agent.327' in str(st()['grabs']),15)) is not None,f'{x}s')
+T('sign-in saved for its tracker',os.path.exists(D+'matrix-demo.json'))
+req('/settings/signout/demo',{}); T('sign-out deletes it',until(lambda:not os.path.exists(D+'matrix-demo.json'),40) is not None)
 # IRC
 irc=lambda p,**k: json.loads(r.urlopen('http://127.0.0.1:16698/'+p+'?'+up.urlencode(k)).read())
 I=dict(server='localhost',port=16697,channel='#members',nick='demo-bot',enabled='1'); I['from']='Announcer'; IP='/settings/irc/demo'
@@ -112,6 +125,13 @@ T('release grabbed from the feed',until(lambda:any(g['tracker']=='feed' and g['l
 T('feed key never shown','feed-key' not in req('/settings?tab=indexers')[2]+req('/logs')[2])
 L=req('/settings?tab=indexers')[2]; T('trackers are listed with their state',all(x in L for x in("id='t-demo'","id='t-feed'",'>working<','checked','https://localhost:9443')))
 L=req('/settings?tab=client')[2]; T('qBittorrent is listed with its state','>connected<' in L and 'torrents from Transfusarr' in L and '127.0.0.1:18080' in L)
+# a second downloader that is down
+c=json.load(open(D+'config.json')); c['clients'].append(dict(name='dead',kind='transmission',url='http://127.0.0.1:9',user='',**{'pass':''})); open(D+'config.json','w').write(json.dumps(c))
+T('a dead downloader is reported',until(lambda:'dead: Transmission: no connection' in req('/')[2],25) is not None)
+i=ctl(dict(name='Spring.2019.1080p.WEB.H264',gb=1.1)); T('and does not stop the other one',until(lambda:'Spring.2019' in str(st()['grabs']),75) is not None and 'Sintel' in req('/')[2])
+T('the page tells where a torrent is','<span>qbittorrent</span>' in req('/')[2])
+T('a downloader in use cannot be removed','first choose another' in req('/settings/client/qbittorrent/remove',{})[2])
+T('an unused one can',req('/settings/client/dead/remove',{})[0]==303 and [c['name'] for c in cl()]==['qbittorrent'])
 req('/settings/tracker/feed/remove',{}); T('tracker removed',"id='t-feed'" not in req('/settings?tab=indexers')[2] and [t['name'] for t in json.load(open(D+'config.json'))['trackers']]==['demo'])
 T('unknown tracker cannot be removed','no such tracker' in req('/settings/tracker/nope/remove',{})[2])
 s,h,_=req('/logout',{}); T('sign out',s==303 and req('/')[0]==303)

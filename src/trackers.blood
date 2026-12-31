@@ -92,7 +92,7 @@ pub fn is_checked(name: str) -> bool { name == "blutopia" }
 /// The announce room, for trackers that have one on Matrix.
 pub fn known_room(name: str) -> Option<Matrix> {
     if name != "blutopia" { return .None }
-    .Some(Matrix { homeserver: "https://matrix.watchtower.pm", room: "#blu-announce:matrix.watchtower.pm", sender: "@blubot:matrix.watchtower.pm", label: "Blutopia", tracker: "blutopia" })
+    .Some(Matrix { homeserver: "https://matrix.watchtower.pm", room: "#blu-announce:matrix.watchtower.pm", sender: "@blubot:matrix.watchtower.pm", label: "Blutopia" })
 }
 
 /// Where a tracker announces on IRC: name, server (and port, if not 6697), channel, announcer.

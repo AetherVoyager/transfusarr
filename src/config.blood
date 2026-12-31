@@ -3,9 +3,25 @@ namespace transfusarr
 
 pub const GB: u64 = 1_073_741_824
 
+/// A torrent client that Transfusarr hands its torrents to.
+@derive(std.Json)
+pub struct Client {
+    pub name: str
+    /// "qbittorrent", "transmission" or "deluge".
+    pub kind: str = "qbittorrent"
+    pub url: str
+    /// Deluge has no user name.
+    pub user: str = ""
+    pub pass: str = ""
+    /// Path of an ssh config with a host "seedbox" that prints `quota -w` and Pulsed Media's traffic file.
+    /// Empty: free space and upload come from the client itself. Only settable in this file.
+    pub usage_ssh: str = ""
+}
+
+/// How the one client was saved up to 0.2.5; `carry_over` moves it into `clients`.
 @derive(std.Json)
 pub struct Qbit {
-    pub url: str = "http://127.0.0.1:8080"
+    pub url: str = ""
     pub user: str = ""
     pub pass: str = ""
 }
@@ -39,17 +55,21 @@ pub struct Tracker {
     pub must: Vec<str> = []
     /// No word may be in the name (any case).
     pub never: Vec<str> = []
-    pub max_per_day: u64 = 3
+    /// 0 = no limit.
+    pub max_per_day: u64 = 0
+    /// Name of the client that gets its torrents. Empty: the first one.
+    pub client: str = ""
     /// 200 = uploaded twice the torrent's size.
     pub ratio_pct: u64 = 200
     /// The tracker's required seeding days. 0 = not set: nothing is ever removed.
     pub days: u64 = 0
-    /// Extra hours on top of the days: the tracker's own count can run behind qBittorrent's.
+    /// Extra hours on top of the days: the tracker's own count can run behind the client's.
     pub extra_h: u64 = 12
     /// When a torrent may go: "days" (only the days count), "either" (ratio or days), "both".
     /// UNIT3D sites warn below the required days whatever the ratio, so "days" is the default.
     pub rule: str = "days"
     pub irc: Irc = Irc {}
+    pub matrix: Matrix = Matrix {}
 }
 
 /// The Matrix room where a tracker announces new releases.
@@ -62,22 +82,48 @@ pub struct Matrix {
     pub sender: str = ""
     /// The text every announce starts with, in square brackets.
     pub label: str = ""
-    /// Name of the tracker in `trackers` that these announces belong to.
+}
+
+/// Up to 0.2.5 there was one room for all trackers, saved with the name of its tracker.
+@derive(std.Json)
+pub struct OldRoom {
+    pub enabled: bool = false
+    pub homeserver: str = ""
+    pub room: str = ""
+    pub sender: str = ""
+    pub label: str = ""
     pub tracker: str = ""
 }
 
 @derive(std.Json)
 pub struct Config {
-    /// Path of an ssh config with a host "seedbox" that prints `quota -w` and Pulsed Media's traffic file.
-    /// Empty: free space and upload come from qBittorrent. Only settable in this file.
     pub usage_ssh: str = ""
     /// Both switches start off: decisions are only logged.
     pub grab: bool = false
     pub remove: bool = false
-    pub qbit: Qbit
+    pub qbit: Qbit = Qbit {}
+    pub clients: Vec<Client> = []
     pub limits: Limits
     pub trackers: Vec<Tracker> = []
-    pub matrix: Matrix = Matrix {}
+    /// Only read, to move it to its tracker. Left out when empty: 0.2.5 cannot read a null here.
+    @std.Json(omit_empty: true)
+    pub matrix: Option<OldRoom> = .None
+}
+
+/// Moves the one room of older versions to its tracker, and returns that tracker's name.
+/// A room whose tracker is not set up stays where it is.
+pub fn move_room(mut c: Config) -> Option<str> {
+    let .Some(o) = c.matrix.clone() else { return .None }
+    if o.room.is_empty() { c.matrix = .None; return .None }
+    for i in 0..c.trackers.len() {
+        if c.trackers[i].name != o.tracker { continue }
+        if c.trackers[i].matrix.room.is_empty() {
+            c.trackers[i].matrix = Matrix { enabled: o.enabled, homeserver: o.homeserver.clone(), room: o.room.clone(), sender: o.sender.clone(), label: o.label.clone() }
+        }
+        c.matrix = .None
+        return .Some(o.tracker.clone())
+    }
+    .None
 }
 
 @derive(std.Json)
@@ -136,10 +182,19 @@ pub struct Watch {
     pub since: u64
 }
 
+/// A client's all-time upload when last seen. `of` is its name and address.
+@derive(std.Json)
+pub struct Counter {
+    pub of: str
+    pub all_time: u64
+}
+
 @derive(std.Json)
 pub struct State {
-    /// qBittorrent's all-time upload when last seen, and what was added on each day.
+    /// The one client's all-time upload, as saved up to 0.2.5.
     pub all_time: u64 = 0
+    pub counters: Vec<Counter> = []
+    /// What all clients together uploaded on each day.
     pub days: Vec<Day> = []
     /// Hashes the user wants to keep: transfusarr never removes these by itself.
     pub keep: Vec<str> = []
