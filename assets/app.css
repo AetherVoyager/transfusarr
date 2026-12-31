@@ -47,6 +47,9 @@ footer.wrap{margin-top:auto;padding-top:4rem;padding-bottom:2rem;color:var(--dim
 .counts a{color:var(--dim);text-decoration-color:var(--line)}.counts a:hover{color:var(--text)}
 
 section{margin:0 0 2.8rem}
+.halves{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(26rem,100%),1fr));gap:0 clamp(1.5rem,5vw,4.5rem);align-items:start}
+.halves section{min-width:0}.halves .counts{margin-top:0}
+h3{font:500 1rem/1.4 var(--cond);color:var(--dim);margin:1.6rem 0 .6rem}
 .rows{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
 .rows>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.3rem 1.5rem;align-items:center;padding:.85rem 0;border-bottom:1px solid var(--line)}
 .rows .name{overflow-wrap:anywhere}
@@ -101,6 +104,12 @@ summary::-webkit-details-marker{display:none}summary{list-style:none}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th{font-weight:400;color:var(--dim);text-align:left}th,td{padding:.7rem 1.5rem .7rem 0;border-bottom:1px solid var(--line);white-space:nowrap}
+.torrents td{vertical-align:top;padding-right:1.2rem}.torrents th:last-child,.torrents td:last-child{padding-right:0}
+.torrents .what{white-space:normal;overflow-wrap:anywhere;min-width:15rem;width:40%}
+.torrents .meta{display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;color:var(--dim);font-size:.85rem}
+.torrents .far{min-width:10.5rem}.torrents .far .vein{margin:.65rem 0 .35rem}.torrents small{color:var(--dim);font-size:.85rem}
+.torrents .state{white-space:normal;min-width:7.5rem}
+.torrents .does div{display:flex;gap:.4rem;justify-content:flex-end}.torrents .does .small{padding:.45rem .55rem}
 pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:anywhere;color:#cfcac7}
 
 /* sign in */
@@ -114,13 +123,20 @@ pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:an
 
 @view-transition{navigation:auto}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}
+@media(min-width:44.01rem) and (max-width:70rem){nav{gap:1rem}nav a svg.i{display:none}}
 @media(max-width:44rem){
   header .wrap{gap:.4rem;justify-content:space-between}
-  nav{order:1;flex-basis:100%;justify-content:space-between;gap:.3rem}
-  nav a{flex-direction:column;gap:.2rem;font-size:.68rem;min-height:3rem;justify-content:center}
+  nav{order:1;flex-basis:100%;justify-content:space-between;gap:.2rem}
+  nav a{flex-direction:column;gap:.2rem;font-size:.62rem;min-height:3rem;justify-content:center}
   .pulse{grid-template-columns:5.5rem 1fr;gap:1.3rem;align-items:start;margin:1.6rem 0 2.2rem}
   .facts,.counts{grid-column:1/-1}
   .facts{grid-template-columns:1fr;gap:0}.facts dd{grid-column:1;margin-bottom:.6rem}
+  .torrents thead{display:none}.torrents,.torrents tbody{display:block}
+  .torrents tr{display:grid;grid-template-columns:1fr 1fr;gap:.5rem 1.2rem;padding:1rem 0;border-bottom:1px solid var(--line)}
+  .torrents td{padding:0;border:0;white-space:normal;min-width:0}.torrents .what,.torrents .far,.torrents .does{grid-column:1/-1;width:auto;min-width:0}
+  .torrents td[data-th]:not(.far)::before{content:attr(data-th);display:block;color:var(--dim);font-size:.8rem}
+  .torrents .what{order:-2}.torrents .far{order:-1}
+  .torrents .does div{justify-content:flex-start}.torrents .does .small{padding:.7rem .85rem}
   .rows>li{grid-template-columns:minmax(0,1fr)}.rows .side{justify-content:flex-start}
 }
 @media(prefers-reduced-motion:reduce){*,::before,::after,::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important;transition:none!important}}

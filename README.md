@@ -22,6 +22,7 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 - **Stays within your plan.** Near your 30-day upload limit it stops grabbing and slows its own uploads. Slow torrents still count as seeding.
 - **Watches the disk.** It never takes a release that would not fit.
 - **Leaves your torrents alone.** It only touches what it added itself, marked with a tag (qBittorrent) or a label (Transmission, Deluge).
+- **Shows what may go.** The Torrents page says how long each torrent still has to seed, and which ones have met their rule.
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.
 - **Is small.** One program without a database, using about 13 MB of memory in our tests.
 

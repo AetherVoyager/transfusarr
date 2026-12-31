@@ -80,7 +80,7 @@ heldd = lambda: {k["name"]: k for k in de("core.get_torrents_status", {}, KEYS).
 T("Transmission has it, labelled", held().get(a + ".bin", {}).get("labels") == ["transfusarr-demo"], held())
 T("Deluge has it, labelled", heldd().get(b + ".bin", {}).get("label") == "transfusarr-feed", heldd())
 T("both seeding", until(lambda: held()[a + ".bin"]["leftUntilDone"] == 0 and heldd()[b + ".bin"]["is_finished"], 40) is not None)
-T("the page shows both", until(lambda: f"{a}.bin" in req("/")[2] and f"{b}.bin" in req("/")[2] and text(req("/")[2]).count("seeding") >= 2, 30) is not None)
+T("the page shows both", until(lambda: f"{a}.bin" in req("/torrents")[2] and f"{b}.bin" in req("/torrents")[2] and text(req("/torrents")[2]).count("seeding") >= 2, 30) is not None)
 
 # the answer to an add gets lost
 LOSE.update(tr=1, de=1); g = release_("Five.ToTr"); k5 = release_("Six.ToDe"); put("complete", g); put("de", k5)
@@ -90,7 +90,7 @@ T("grabbed although Deluge's answer was lost", until(lambda: grabbed("Six.ToDe")
 # somebody else's torrents
 c = release_("Three.Other"); d = release_("Four.Other"); C64 = lambda i: base64.b64encode(torrent(i)).decode()
 tr("torrent-add", metainfo=C64(c), paused=True); de("core.add_torrent_file", "x.torrent", C64(d), dict(add_paused=True)); time.sleep(11)
-T("others' torrents stay invisible", f"{c}.bin" not in req("/")[2] and f"{d}.bin" not in req("/")[2])
+T("others' torrents stay invisible", f"{c}.bin" not in req("/torrents")[2] and f"{d}.bin" not in req("/torrents")[2])
 req("/releases/grab", dict(tracker="demo", id=c)); T("and are not taken over: Transmission", until(lambda: "already has this torrent" in req("/logs")[2], 25) is not None and held()[c + ".bin"]["labels"] == [])
 
 # the upload brake: 25 MB... so little is uploaded here that the counter is set by hand

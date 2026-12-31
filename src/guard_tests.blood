@@ -1,5 +1,42 @@
 namespace transfusarr.guard_tests
 
+priv fn seeded(name: str, hours: u64) -> transfusarr.Held {
+    transfusarr.Held { hash: name.clone(), name: name.clone(), category: "blu", tags: "transfusarr", state: "stalledUP", size: 10 * transfusarr.GB, uploaded: 0, seeded_s: hours * 3600, left: 0, up_limit: 0 }
+}
+
+test "torrents are grouped by what they wait for" {
+    let one = transfusarr.Tracker { name: "blu", url: "https://t.example", days: 7, extra_h: 12, rule: "days" }
+    let c: Option<transfusarr.Config> = .Some(transfusarr.Config { limits: transfusarr.Limits {}, trackers: [one.clone()] })
+    let held: Vec<transfusarr.Held> = [seeded("new", 1), seeded("over", 180), seeded("near", 179), transfusarr.Held { left: 5, state: "downloading", ..seeded("half", 0) }, transfusarr.Held { category: "gone", ..seeded("lost", 999) }]
+    let names = ""
+    for h in transfusarr.in_phase(c, held, "seeding") { names.push("${h.name} ") }
+    // Without its tracker the days are not known: last, and never done.
+    assert names == "near new lost "
+    assert transfusarr.in_phase(c, held, "done").len() == 1 && transfusarr.phase(c, held[1]) == "done"
+    assert transfusarr.in_phase(c, held, "downloading")[0].name == "half"
+    assert transfusarr.duty(c, seeded("x", 124)) == "seeded 5 d 4 h, 2 d 8 h to go"
+    assert transfusarr.duty(c, held[1]) == "seeded 7 d 12 h"
+    assert transfusarr.phase(.None, held[1]) == "seeding"
+    let both: Option<transfusarr.Config> = .Some(transfusarr.Config { limits: transfusarr.Limits {}, trackers: [transfusarr.Tracker { rule: "both", ..one.clone() }] })
+    assert transfusarr.phase(both, held[1]) == "seeding" && transfusarr.duty(both, held[1]) == "seeded 7 d 12 h, until ratio 2.00"
+}
+
+test "only qBittorrent tells who is being sent to" {
+    let c: Option<transfusarr.Config> = .Some(transfusarr.Config { limits: transfusarr.Limits {}, clients: [transfusarr.Client { name: "q", url: "http://127.0.0.1:1" }, transfusarr.Client { name: "t", kind: "transmission", url: "http://127.0.0.1:2" }] })
+    let held: Vec<transfusarr.Held> = [transfusarr.Held { state: "uploading", client: "q", ..seeded("yes", 1) }, transfusarr.Held { client: "q", ..seeded("waits", 1) }, transfusarr.Held { state: "uploading", client: "t", ..seeded("unknown", 1) }]
+    let some = transfusarr.sending(c, held)
+    assert some.len() == 1 && some[0].name == "yes"
+}
+
+test "only real trouble needs a look" {
+    let s = transfusarr.State {}
+    s.watch.push(transfusarr.Watch { hash: "half", left: 5, since: 1000 })
+    let half = transfusarr.Held { left: 5, state: "stalledDL", ..seeded("half", 0) }
+    assert !transfusarr.needs_look(s, half, 4599) && transfusarr.needs_look(s, half, 4600)
+    assert !transfusarr.needs_look(s, seeded("x", 1), 4600)
+    assert transfusarr.needs_look(s, transfusarr.Held { state: "missingFiles", ..seeded("x", 1) }, 4600)
+}
+
 priv fn held(hash: str, uploaded: u64, left: u64) -> transfusarr.Held {
     transfusarr.Held { hash: hash.clone(), name: "X", category: "blu", tags: "transfusarr", state: if left > 0 { "stalledDL" } else { "stalledUP" }, size: 1000 * 1_048_576, uploaded: uploaded, seeded_s: 0, left: left, up_limit: 0 }
 }
