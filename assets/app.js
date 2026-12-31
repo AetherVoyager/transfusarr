@@ -6,7 +6,7 @@
   const vars = () => new Map([...main.querySelectorAll("[data-flow]")].map((e) => [e.dataset.flow, e.getAttribute("style")]));
   // Never wipe what was typed but not saved.
   const edited = () => [...main.querySelectorAll("input:not([type=hidden])")].some((e) => e.type === "checkbox" ? e.checked !== e.defaultChecked : e.value !== e.defaultValue)
-    || [...main.querySelectorAll("select")].some((e) => e.selectedIndex > 0 && !e.options[e.selectedIndex].defaultSelected);
+    || [...main.querySelectorAll("select")].some((e) => e.selectedIndex !== Math.max(0, [...e.options].findIndex((o) => o.defaultSelected)));
   let busy = false;
   async function refresh() {
     if (busy || document.hidden || main.contains(document.activeElement) || !getSelection().isCollapsed || edited()) return;

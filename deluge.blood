@@ -1,0 +1,158 @@
+/// Deluge 2 through its Web UI. Deluge has no tags, so its Label plugin marks what is ours.
+namespace transfusarr
+
+priv fn de_send(q: Client, sid: str, method: str, params: str) -> http.ClientResponse needs { http.Client } fails { Oops } {
+    let req = http.ClientRequest.post(if q.url.ends_with("/json") { q.url.clone() } else { "${q.url}/json" })
+        .with_json_body("{\"method\":\"$method\",\"params\":$params,\"id\":1}")
+    if !sid.is_empty() { req = (move req).with_header("Cookie", sid) catch { _ => fail Oops { why: "bad request" } } }
+    let r = send("Deluge", move req)?
+    if r.status != 200 { fail Oops { why: "Deluge answered ${r.status}" } }
+    r
+}
+
+priv const DE_HAS: str = "Deluge already has this torrent"
+
+/// The `result` of the answer; Deluge reports its errors beside it.
+pub fn de_answer(text: str) -> std.json.Value fails { Oops } {
+    let v = std.json.Value.parse(text) catch { _ => fail Oops { why: "Deluge's answer was not understood" } }
+    if v.get_view("error") is .Some(e) { if !e.is_null() {
+        if text_at(e, "message").contains("already in session") { fail Oops { why: DE_HAS.clone() } }
+        fail Oops { why: "Deluge said: ${brief(text_at(e, "message"))}" }
+    } }
+    v.get("result") catch { _ => fail Oops { why: "Deluge's answer was not understood" } }
+}
+
+priv fn de_call(q: Client, sid: str, method: str, params: str) -> std.json.Value needs { http.Client } fails { Oops } {
+    de_answer(body_text("Deluge", de_send(q, sid, method, params)?)?)?
+}
+
+pub fn de_login(q: Client) -> str needs { http.Client } fails { Oops } {
+    let r = de_send(q, "", "auth.login", "[${std.json.encode(q.pass)}]")?
+    let cookie = r.headers.get("Set-Cookie") ?? ""
+    let good = de_answer(body_text("Deluge", r)?)?.as_bool() ?? false
+    let sid: str = cookie.split(";")[0].clone()
+    if !good || !sid.contains("=") { fail Oops { why: LOGIN_REFUSED.clone() } }
+    // The Web UI is only a front: it may not be connected to the daemon yet.
+    if !(de_call(q, sid, "web.connected", "[]")?.as_bool() ?? false) {
+        let hosts = de_call(q, sid, "web.get_hosts", "[]")?
+        let id = if hosts.at_view(0) is .Some(h) { if h.at_view(0) is .Some(x) { x.as_str() ?? "" } else { "" } } else { "" }
+        if id.is_empty() { fail Oops { why: "Deluge's Web UI knows no daemon: connect it once in its Connection Manager" } }
+        let _ = de_call(q, sid, "web.connect", "[${std.json.encode(id)}]")?
+        if !(de_call(q, sid, "web.connected", "[]")?.as_bool() ?? false) { fail Oops { why: "Deluge's Web UI cannot reach its daemon" } }
+    }
+    let on = de_call(q, sid, "core.get_enabled_plugins", "[]")?
+    let labels = false
+    for i in 0..on.len() { if on.at_view(i) is .Some(x) { if (x.as_str() ?? "") == "Label" { labels = true } } }
+    if !labels { fail Oops { why: "switch on the Label plugin in Deluge (Preferences, Plugins); it marks which torrents are Transfusarr's" } }
+    sid
+}
+
+priv fn de_state(state: str, left: u64) -> str {
+    match state {
+        "Seeding" => "uploading",
+        "Downloading" => "downloading",
+        "Paused" => if left == 0 { "stoppedUP" } else { "stoppedDL" },
+        "Queued" => if left == 0 { "queuedUP" } else { "queuedDL" },
+        "Error" => "missingFiles",
+        _ => "checkingResumeData",
+    }
+}
+
+/// An object with one entry per hash.
+pub fn de_parse(v: std.json.Value) -> Vec<Held> {
+    let out: Vec<Held> = []
+    let std.json.Value.Object { keys, values } = v else { return out }
+    for i in 0..keys.len() {
+        let t = values[i]
+        let .Some(owner) = owner_of(text_at(t, "label")) else { continue }
+        let size = count_at(t, "total_wanted")
+        // Missing numbers must read as "not finished".
+        let done = t.get_view("is_finished") is .Some(f) && (f.as_bool() ?? false)
+        let left = std.num.max<u64>(left_at(t, "total_remaining"), if done { 0 } else { 1 })
+        let kib = if t.get_view("max_upload_speed") is .Some(x) { x.as_f64() ?? -1.0 } else { -1.0 }
+        out.push(Held {
+            hash: keys[i].clone(), name: text_at(t, "name"), category: owner, tags: "transfusarr", state: de_state(text_at(t, "state"), left),
+            size: size, uploaded: count_at(t, "total_uploaded"), seeded_s: count_at(t, "seeding_time"), left: left,
+            up_limit: if kib > 0.0 { (kib * 1024.0 + 0.5).to_u64() } else { 0 }, seeders: count_at(t, "total_seeds"),
+        })
+    }
+    out
+}
+
+/// The labels of ours that Deluge knows, ready for a request.
+priv fn de_labels(q: Client, sid: str) -> Vec<str> needs { http.Client } fails { Oops } {
+    let v = de_call(q, sid, "label.get_labels", "[]")?
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { let n = x.as_str() ?? ""; if owner_of(n) is .Some(_) { out.push(n) } } }
+    out
+}
+
+pub fn de_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { Oops } {
+    let mine = de_labels(q, sid)?
+    if mine.is_empty() { return [] }
+    de_parse(de_call(q, sid, "core.get_torrents_status", "[{\"label\":${std.json.encode(mine)}},[\"name\",\"label\",\"state\",\"is_finished\",\"total_wanted\",\"total_remaining\",\"total_uploaded\",\"seeding_time\",\"max_upload_speed\",\"total_seeds\"]]")?)
+}
+
+/// Whose a torrent is: None when Deluge does not have it, "" when it is not ours.
+priv fn de_owner(q: Client, sid: str, hash: str) -> Option<str> needs { http.Client } fails { Oops } {
+    let all = de_call(q, sid, "core.get_session_state", "[]")?
+    let has = false
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) { if (x.as_str() ?? "") == hash { has = true } } }
+    if !has { return .None }
+    .Some(owner_of(text_at(de_call(q, sid, "core.get_torrent_status", "[\"$hash\",[\"label\"]]")?, "label")) ?? "")
+}
+
+priv fn de_put(q: Client, sid: str, file: [u8], label: str) -> str needs { http.Client } fails { Oops } {
+    let hash = de_call(q, sid, "core.add_torrent_file", "[\"$label.torrent\",\"${std.enc.base64_str(file, .Standard)}\",{\"add_paused\":false}]")?.as_str() ?? ""
+    if !is_hash(hash) { fail Oops { why: "Deluge did not take the torrent, or already has it" } }
+    hash
+}
+
+pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+    let label = label_for(tracker)
+    // First the label, so that a failure leaves nothing behind.
+    if !de_labels(q, sid)?.contains(label) { let _ = de_call(q, sid, "label.add", "[\"$label\"]")? }
+    let hash = info_hash(file)
+    if !hash.is_empty() {
+        if de_owner(q, sid, hash)? is .Some(who) {
+            // Ours already: an earlier try got through, but its answer was lost.
+            if who == tracker { return }
+            fail Oops { why: DE_HAS.clone() }
+        }
+    }
+    let put: Result<str, Oops> = try de_put(q, sid, file, label)
+    match put {
+        .Ok(h) => { hash = h },
+        .Err(e) => {
+            // It was not there before, so if it is now, this is the one just sent.
+            let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == DE_HAS { .Ok(.None) } else { try de_owner(q, sid, hash) }
+            if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
+        },
+    }
+    let marked: Result<(), Oops> = try { let _ = de_call(q, sid, "label.set_torrent", "[\"$hash\",\"$label\"]")? }
+    if marked is .Err(e) {
+        // Without its label nobody would ever remove it.
+        de_delete(q, sid, hash)?
+        fail Oops { why: e.why.clone() }
+    }
+}
+
+pub fn de_delete(q: Client, sid: str, hash: str) needs { http.Client } fails { Oops } {
+    if !is_hash(hash) { fail Oops { why: "refusing to delete: odd hash" } }
+    if !(de_call(q, sid, "core.remove_torrent", "[\"$hash\",true]")?.as_bool() ?? false) { fail Oops { why: "Deluge did not remove the torrent" } }
+}
+
+/// Deluge counts in KiB per second and takes fractions; -1 lifts the limit.
+pub fn de_slow(q: Client, sid: str, hashes: Vec<str>, limit: u64) needs { http.Client } fails { Oops } {
+    let ids = hash_list(hashes)
+    if ids.is_empty() { return }
+    let kib = if limit == 0 { "-1" } else { "${std.num.max<u64>(limit / 1024, 1)}" }
+    let _ = de_call(q, sid, "core.set_torrent_options", "[[$ids],{\"max_upload_speed\":$kib}]")?
+}
+
+/// Free disk, and what it uploaded since it was started.
+pub fn de_numbers(q: Client, sid: str) -> (u64, u64) needs { http.Client } fails { Oops } {
+    let free = de_call(q, sid, "core.get_free_space", "[]")?.as_i64() ?? 0
+    let v = de_call(q, sid, "core.get_session_status", "[[\"total_upload\"]]")?
+    (if free > 0 { free.to_u64() } else { 0 }, count_at(v, "total_upload"))
+}

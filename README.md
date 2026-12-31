@@ -21,11 +21,21 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 - **Protects your account.** A torrent goes only after the site's required seeding days, plus a safety margin you choose.
 - **Stays within your plan.** Near your 30-day upload limit it stops grabbing and slows its own uploads. Slow torrents still count as seeding.
 - **Watches the disk.** It never takes a release that would not fit.
-- **Leaves your torrents alone.** It only touches what it added itself, marked with the tag `transfusarr` in qBittorrent.
+- **Leaves your torrents alone.** It only touches what it added itself, marked with a tag (qBittorrent) or a label (Transmission, Deluge).
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.
 - **Is small.** One program without a database, using about 13 MB of memory in our tests.
 
-It works with one torrent client, qBittorrent. Check that your tracker allows automation before you use it.
+Check that your tracker allows automation before you use it.
+
+### Downloaders
+
+| Program | What it needs |
+|---|---|
+| qBittorrent | Its Web UI |
+| Transmission 3.00 or later | Remote access (RPC). An address ending in `/rpc` is used as it is, for seedboxes that put it elsewhere |
+| Deluge 2 or later | Its Web UI, and the Label plugin switched on |
+
+You can add several, and choose for each tracker which one gets its torrents. If one is down, the others go on. The upload limits count all of them together, so they suit downloaders that share one plan. Transmission and Deluge were tested with versions 4.1.5 and 2.2.0 in containers, not yet on a real seedbox.
 
 ### Trackers
 
@@ -76,7 +86,7 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 
 ## Set up
 
-1. **Settings, qBittorrent:** address, user and password of its Web UI.
+1. **Settings, Downloaders:** pick your torrent client and enter its address and login. It is tested, then added.
 2. **Settings, Trackers:** pick your tracker and paste its API key. It is tested, then added.
 3. **Filters:** what to grab. Check that the required seeding days match the site's rules.
 4. **Settings, Announces** (optional): connect to your tracker's IRC channel, or to Matrix, which you approve in your own browser.
@@ -90,7 +100,7 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 | The days or the ratio are done | either is reached. Many sites still warn you if the days are missing |
 | The days and the ratio are done | both are reached |
 
-A finished torrent also waits until the tracker counts at least one more seeder besides you, so Transfusarr never lets one die. The count comes from qBittorrent, which refreshes it with each announce to the tracker. If it is not known, the torrent stays.
+A finished torrent also waits until the tracker counts at least one more seeder besides you, so Transfusarr never lets one die. The count comes from the downloader, which refreshes it with each announce to the tracker. If it is not known, the torrent stays.
 
 A download stuck for 72 hours with less than 5% fetched is also removed. **Keep** on the dashboard protects a torrent from all of this.
 
@@ -110,7 +120,7 @@ Forgot the password? Run `transfusarr reset-login` in its data folder (with Dock
 
 ## Try it without a tracker
 
-`tests/demo.py`, `tests/matrix.py` and `tests/irc.py` imitate a tracker, qBittorrent and the announce rooms. The screenshots above come from them.
+`tests/demo.py`, `tests/matrix.py` and `tests/irc.py` imitate a tracker, qBittorrent and the announce rooms. The screenshots above come from them. `tests/clients.sh` starts a real Transmission and Deluge in Docker for `tests/clients.py`.
 
 ## Credits
 

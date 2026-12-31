@@ -102,7 +102,7 @@ pub fn is_safe_url(u: str) -> bool {
     u.starts_with("https://") || u.starts_with("http://127.0.0.1:")
 }
 
-/// For qBittorrent: https, or plain http to this machine, a private address or a bare host name (a container).
+/// For downloaders: https, or plain http to this machine, a private address or a bare host name (a container).
 pub fn is_near_url(u: str) -> bool {
     if u.starts_with("https://") { return true }
     if !u.starts_with("http://") { return false }

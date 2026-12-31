@@ -146,7 +146,7 @@ priv fn state_words(state: str) -> str {
         "downloading" | "forcedDL" => "downloading",
         "stalledDL" => "downloading, waiting for peers",
         "metaDL" | "forcedMetaDL" => "fetching details",
-        "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => "paused in qBittorrent",
+        "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => "paused",
         "checkingUP" | "checkingDL" | "checkingResumeData" => "checking files",
         "missingFiles" => "files are missing",
         _ => esc(state),
@@ -157,6 +157,7 @@ priv fn held_row(s: State, c: Option<Config>, t: Held, now: u64) -> str {
     let need: u64 = 0
     let due = false
     if c is .Some(x) { for k in x.trackers { if k.name == t.category { need = k.days * 86_400 + k.extra_h * 3600; due = may_remove(k, t) is .Yes } } }
+    let where = if c is .Some(x) && x.clients.len() > 1 { "<span>${esc(t.client)}</span>" } else { "" }
     let idle = idle_h(s.watch, t.hash, now)
     let extra = if t.left > 0 && idle >= 1 { "<span class='warn'>no progress for $idle h</span>" } else if due && !others_seed(t) { "<span class='warn'>waiting for another seeder</span>" } else if t.up_limit > 0 { "<span class='warn'>slowed</span>" } else { "" }
     let kept = s.keep.contains(t.hash)
@@ -166,7 +167,7 @@ priv fn held_row(s: State, c: Option<Config>, t: Held, now: u64) -> str {
         else if need == 0 { ("0", "seeded $days") }
         else { (part(t.seeded_s, need), "seeded $days of ${need / 86_400} d ${need % 86_400 / 3600} h") }
     let done = if t.left == 0 && need > 0 && t.seeded_s >= need { " done" } else { "" }
-    "<li data-key='${esc(t.hash)}'><div><div class='name'>${esc(t.name)}</div><div class='meta'><span>${gb(t.size)}</span><span>ratio ${ratio(ratio_pct(t))}</span><span>$words</span><span>${esc(t.category)}</span><span>${state_words(t.state)}</span>$extra</div></div><div class='side'><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip'>${icon("keep")}$word</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove'>${icon("remove")}Remove</a></div><div class='vein$done'><i data-flow='t-${esc(t.hash)}' style='--part:$fill'></i></div></li>"
+    "<li data-key='${esc(t.hash)}'><div><div class='name'>${esc(t.name)}</div><div class='meta'><span>${gb(t.size)}</span><span>ratio ${ratio(ratio_pct(t))}</span><span>$words</span><span>${esc(t.category)}</span>$where<span>${state_words(t.state)}</span>$extra</div></div><div class='side'><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip'>${icon("keep")}$word</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove'>${icon("remove")}Remove</a></div><div class='vein$done'><i data-flow='t-${esc(t.hash)}' style='--part:$fill'></i></div></li>"
 }
 
 /// The question before a removal, with what the user should know.
@@ -217,11 +218,18 @@ priv fn stats(l: Live) -> str {
 
 priv const DROP: str = "M100 6C84 58 12 104 12 170a88 80 0 0 0 176 0C188 104 116 58 100 6Z"
 
+priv fn disk_words(u: Usage) -> str { if u.used == 0 { "${gb(u.quota)} free" } else { "${gb(u.used)} used of ${gb(u.quota)}" } }
+
 priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let cap: u64 = if c is .Some(x) { x.limits.cap_30d_gb } else { 0 }
-    let (up, disk): (u64, str) = if l.usage is .Some(u) {
-        (u.upload, if u.used == 0 { "${gb(u.quota)} free" } else { "${gb(u.used)} used of ${gb(u.quota)}" })
-    } else { (0, "not known yet") }
+    let up = l.uploaded ?? 0
+    let disk = ""
+    for x in l.clients {
+        if !disk.is_empty() { disk.push("</dd><dd>") }
+        let is = if x.usage is .Some(u) { disk_words(u) } else { "not known yet" }
+        disk.push(if l.clients.len() == 1 { is } else { "${esc(x.name)}: $is" })
+    }
+    if disk.is_empty() { disk = "not known yet" }
     let of = if cap == 0 { "uploaded in the last 30 days" } else { "of $cap GB uploaded in the last 30 days" }
     let slowed = if l.state.braked { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "" }
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
@@ -245,7 +253,7 @@ priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
         h.push("<li><a href='/releases?status=${t.0}'><b>${t.1}</b> ${t.0}</a></li>")
     }
     h.push("</ul></div></div><section><h2>Seeding</h2>")
-    if l.held.is_empty() { h.push("<p class='dim'>Transfusarr has no torrents in qBittorrent yet.</p>") } else {
+    if l.held.is_empty() { h.push("<p class='dim'>No torrents from Transfusarr yet.</p>") } else {
         h.push("<ul class='rows'>")
         for t in l.held { h.push(held_row(l.state, c, t, now)) }
         h.push("</ul>")
@@ -260,8 +268,8 @@ priv fn step(done: bool, text: str) -> str { if done { "<li><span class='ok'>${i
 priv fn first_steps(c: Config) -> str {
     let on = false
     for t in c.trackers { if t.enabled { on = true } }
-    if !c.qbit.pass.is_empty() && on { return "" }
-    "<section class='panel'><h2>Finish setting up</h2><ol>${step(!c.qbit.pass.is_empty(), "<a href='/settings?tab=client'>Connect qBittorrent</a>")}${step(!c.trackers.is_empty(), "<a href='/settings?tab=indexers'>Add your tracker</a>")}${step(on, "<a href='/filters'>Check its required seeding days</a>, and that the tracker is on")}</ol></section>"
+    if !c.clients.is_empty() && on { return "" }
+    "<section class='panel'><h2>Finish setting up</h2><ol>${step(!c.clients.is_empty(), "<a href='/settings?tab=client'>Connect your torrent client</a>")}${step(!c.trackers.is_empty(), "<a href='/settings?tab=indexers'>Add your tracker</a>")}${step(on, "<a href='/filters'>Check its required seeding days</a>, and that the tracker is on")}</ol></section>"
 }
 
 priv fn input(label: str, name: str, kind: str, value: str, hint: str) -> str {
@@ -282,7 +290,7 @@ priv fn filters(c: Config) -> str {
     for t in c.trackers {
         let state = if t.enabled { "<span class='stamp listening'>on</span>" } else { "<span class='stamp'>off</span>" }
         let free = if t.freeleech_only { "freeleech only" } else { "any download cost" }
-        h.push("<li><div><div class='name'><a href='/filters/${esc(t.name)}'>${esc(t.name)}</a></div><div class='meta'><span>${t.min_gb} to ${t.max_gb} GB</span><span>$free</span><span>up to ${t.max_per_day} a day</span><span>removed after: ${rule_words(t)}</span></div></div><div class='side'>$state</div></li>")
+        h.push("<li><div><div class='name'><a href='/filters/${esc(t.name)}'>${esc(t.name)}</a></div><div class='meta'><span>${t.min_gb} to ${t.max_gb} GB</span><span>$free</span><span>${if t.max_per_day == 0 { "no daily limit" } else { "up to ${t.max_per_day} a day" }}</span><span>removed after: ${rule_words(t)}</span></div></div><div class='side'>$state</div></li>")
     }
     h.push("</ul>")
     h
@@ -301,7 +309,7 @@ priv fn filter_form(t: Tracker) -> str {
     let h = "<form method='post' action='/filters/${esc(t.name)}'><div class='panel'><h2>What to grab</h2><div class='fields'>"
     h.push(input("Smallest size (GB)", "min_gb", "number", "${t.min_gb}", ""))
     h.push(input("Largest size (GB)", "max_gb", "number", "${t.max_gb}", ""))
-    h.push(input("Most grabs in 24 hours", "max_per_day", "number", "${t.max_per_day}", ""))
+    h.push(input("Most grabs in 24 hours", "max_per_day", "number", "${t.max_per_day}", "0 means no limit"))
     h.push(input("Name must contain", "must", "text", join_words(t.must), "Separate words with commas; all must match"))
     h.push(input("Name must not contain", "never", "text", join_words(t.never), "Separate words with commas; any one skips it"))
     h.push(check("Freeleech only", "freeleech_only", t.freeleech_only, "Skip releases that count against your download"))
@@ -423,15 +431,63 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     if rule == 0 { for k in known() { if k.name == t.name { rule = k.days } } }
     h.push(input("Required seeding days", "days", "number", if rule == 0 { "" } else { "$rule" }, "From the site's hit-and-run rule. Check it on the site: nothing is removed earlier"))
     h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
+    if c.clients.len() > 1 {
+        let now_in = if client_of(c, t) is .Some(q) { q.name.clone() } else { "" }
+        h.push("<label>Downloader<select name='client'>")
+        for q in c.clients { h.push("<option value='${esc(q.name)}'${if q.name == now_in { " selected" } else { "" }}>${esc(q.name)}</option>") }
+        h.push("</select><small>For new torrents; those it already has stay where they are</small></label>")
+    }
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
-    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter, IRC and Matrix settings are deleted here. Its torrents stay in qBittorrent, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details></details>")
+    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter, IRC and Matrix settings are deleted here. Its torrents stay in the downloader, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details></details>")
+    h
+}
+
+/// A saved downloader: how it is doing, and its settings when opened.
+priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
+    let n = esc(q.name)
+    let is = ClientNow { name: "" }
+    for x in l.clients { if x.name == q.name { is = x.clone() } }
+    let bad = !is.problem.is_empty()
+    let (state, cls) = if bad { ("trouble", " failed") } else if is.at == 0 { ("connecting", " waiting") } else { ("connected", " listening") }
+    let h = "<details class='item' id='c-$n'${if bad { " open" } else { "" }}><summary><span class='name'>$n</span><span class='stamp$cls'>$state</span><span class='meta'><span>${kind_title(q.kind)}</span><span>${esc(q.url)}</span>"
+    if !q.user.is_empty() { h.push("<span>user ${esc(q.user)}</span>") }
+    if is.at > 0 {
+        let have: u64 = 0
+        for t in l.held { if t.client == q.name { have += 1 } }
+        if !bad { h.push("<span>$have torrents from Transfusarr</span>") }
+        if is.usage is .Some(u) { h.push("<span>${disk_words(u)}</span>") }
+        h.push("<span>answered ${ago(is.at, now)}</span>")
+    }
+    h.push("</span></summary>")
+    if bad { h.push("<p class='bad'>${esc(is.problem)}</p>") }
+    h.push("<form method='post' action='/settings/client/$n'><div class='fields'>")
+    h.push(input("Address", "url", "text", q.url, "https://, or http:// on this machine or your own network"))
+    if q.kind != "deluge" { h.push(input("User", "user", "text", q.user, "")) }
+    h.push(input("Password", "pass", "password", "", if q.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }))
+    h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client/$n'>Test, then save</button></div></form>")
+    let used = ""
+    if c.clients.len() > 1 { for t in c.trackers { if client_of(c, t) is .Some(x) && x.name == q.name { if !used.is_empty() { used.push(", ") }; used.push(t.name) } } }
+    if used.is_empty() {
+        h.push("<details class='gone' id='gone-c-$n'><summary>Remove this downloader</summary><p>Its address and password are deleted here. Its torrents stay in it, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/client/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details>")
+    } else { h.push("<p class='dim'>Gets the torrents of ${esc(used)}.</p>") }
+    h.push("</details>")
+    h
+}
+
+priv fn add_client(first: bool) -> str {
+    let h = "<form class='panel' method='post' action='/settings/add-client'><h2>${if first { "Add your downloader" } else { "Add another downloader" }}</h2><p class='dim'>It is tested first, and saved only if it works.${if first { "" } else { " Afterwards, choose under Trackers which one each tracker uses." }}</p><div class='fields'><label>Program<select name='kind' required><option value=''>Choose</option><option value='qbittorrent'>qBittorrent</option><option value='transmission'>Transmission (3.00 or later)</option><option value='deluge'>Deluge (2 or later)</option></select><small>Deluge needs its Label plugin switched on</small></label>"
+    h.push(input("Address", "url", "text", "", "Of its Web UI, such as http://127.0.0.1:8080. Usual ports: qBittorrent 8080, Transmission 9091, Deluge 8112"))
+    h.push(input("User", "user", "text", "", "Deluge has none"))
+    h.push(input("Password", "pass", "password", "", ""))
+    h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -. Empty: the program's name"))
+    h.push("</div><button>Test, then add</button></form>")
     h
 }
 
 priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
     let h = "<div class='tabs'>"
-    for t in [("app", "General"), ("client", "qBittorrent"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account")] {
+    for t in [("app", "General"), ("client", "Downloaders"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account")] {
         let on = if t.0 == tab || (tab.is_empty() && t.0 == "app") { " class='on' aria-current='page'" } else { "" }
         h.push("<a href='/settings?tab=${t.0}'$on>${t.1}</a>")
     }
@@ -451,24 +507,12 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
             if c.trackers.is_empty() { h.push("<p class='dim'>Add a tracker first.</p>") }
         },
         "client" => {
-            let key = if c.qbit.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }
-            let fresh = c.qbit.pass.is_empty()
-            let bad = !l.client_problem.is_empty()
-            let (state, cls) = if fresh { ("not set up", "") } else if bad { ("trouble", " failed") } else if l.client_at == 0 { ("connecting", " waiting") } else { ("connected", " listening") }
-            h.push("<section><details class='item' id='client'${if fresh || bad { " open" } else { "" }}><summary><span class='name'>qBittorrent</span><span class='stamp$cls'>$state</span><span class='meta'><span>${esc(c.qbit.url)}</span>")
-            if !c.qbit.user.is_empty() { h.push("<span>user ${esc(c.qbit.user)}</span>") }
-            if l.client_at > 0 {
-                h.push("<span>${l.held.len()} torrents from Transfusarr</span>")
-                if l.usage is .Some(u) { h.push("<span>${if u.used == 0 { "${gb(u.quota)} free" } else { "${gb(u.used)} used of ${gb(u.quota)}" }}</span>") }
-                h.push("<span>answered ${ago(l.client_at, now)}</span>")
+            if c.clients.is_empty() { h.push("<p class='dim' style='margin-bottom:1.6rem'>No downloader yet. Add your torrent client here.</p>") } else {
+                h.push("<section>")
+                for q in c.clients { h.push(client_item(c, q, l, now)) }
+                h.push("</section>")
             }
-            h.push("</span></summary>")
-            if bad { h.push("<p class='bad'>${esc(l.client_problem)}</p>") }
-            h.push("<form method='post' action='/settings/client'><div class='fields'>")
-            h.push(input("Web UI address", "url", "text", c.qbit.url, "https://, or http:// on this machine or your own network"))
-            h.push(input("User", "user", "text", c.qbit.user, ""))
-            h.push(input("Password", "pass", "password", "", key))
-            h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client'>Test, then save</button></div></form></details></section><p class='dim'>Transfusarr works with one qBittorrent at a time.</p>")
+            h.push(add_client(c.clients.is_empty()))
         },
         "account" => {
             let user = if l.gate.account is .Some(a) { a.user.clone() } else { "" }
@@ -533,6 +577,17 @@ priv fn index_of(c: Config, name: str) -> u64 fails { Oops } {
 
 priv fn site(s: str) -> str { if s.ends_with("/") { s[0..s.len() - 1].clone() } else { s.clone() } }
 
+priv fn client_at(c: Config, name: str) -> u64 fails { Oops } {
+    for i in 0..c.clients.len() { if c.clients[i].name == name { return i } }
+    fail Oops { why: "no such downloader" }
+}
+
+priv fn near_site(s: str) -> str fails { Oops } {
+    let url = site(s)
+    if !is_near_url(url) { fail Oops { why: "use https://, or http:// with an address in your own network" } }
+    url
+}
+
 /// Takes over the room that was typed. While connected it must stay complete and on the same server.
 priv fn take_room(mut c: Config, at: u64, f: Vec<(str, str)>) fails { Oops } {
     let old = c.trackers[at].matrix.clone()
@@ -573,13 +628,30 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             "/settings?tab=app&saved=1"
         },
         12 => {
-            let url = site(get(f, "url"))
-            if !is_near_url(url) { fail Oops { why: "use https://, or http:// with an address in your own network" } }
+            let at = client_at(c, name)?
+            let url = near_site(get(f, "url"))?
             // A saved password must not follow a changed address.
-            if url != c.qbit.url && get(f, "pass").is_empty() { fail Oops { why: "enter the password again when changing the address" } }
-            c.qbit.url = url
-            c.qbit.user = get(f, "user")
-            if !get(f, "pass").is_empty() { c.qbit.pass = get(f, "pass") }
+            if url != c.clients[at].url && get(f, "pass").is_empty() && !c.clients[at].pass.is_empty() { fail Oops { why: "enter the password again when changing the address" } }
+            c.clients[at].url = url
+            c.clients[at].user = get(f, "user")
+            if !get(f, "pass").is_empty() { c.clients[at].pass = get(f, "pass") }
+            "/settings?tab=client&saved=1"
+        },
+        34 => {
+            let _ = client_at(c, name)?
+            for t in c.trackers { if c.clients.len() > 1 && client_of(c, t) is .Some(x) && x.name == name { fail Oops { why: "${t.name} uses it; first choose another downloader for ${t.name}" } } }
+            for i in 0..c.trackers.len() { if c.trackers[i].client == name { c.trackers[i].client = "" } }
+            c.clients.retain({ x => x.name != name })
+            "/settings?tab=client&saved=1"
+        },
+        35 => {
+            let kind = get(f, "kind")
+            if kind.is_empty() { fail Oops { why: "choose a program first" } }
+            // Trackers without a choice keep the client they have now.
+            if c.clients.len() == 1 { for i in 0..c.trackers.len() { if c.trackers[i].client.is_empty() { c.trackers[i].client = c.clients[0].name.clone() } } }
+            let called = get(f, "name")
+            if called.is_empty() { called = kind.clone() }
+            c.clients.push(Client { name: called, kind: kind, url: near_site(get(f, "url"))?, user: get(f, "user"), pass: get(f, "pass") })
             "/settings?tab=client&saved=1"
         },
         13 => {
@@ -591,6 +663,7 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             if bad_address(probe) is .Some(why) { fail Oops { why: why } }
             if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API key again when changing the address" } }
             c.trackers[i].url = url
+            if !get(f, "client").is_empty() { c.trackers[i].client = get(f, "client") }
             if !get(f, "token").is_empty() { c.trackers[i].token = get(f, "token") }
             if !get(f, "days").is_empty() { c.trackers[i].days = num(f, "days", 3650)? }
             c.trackers[i].poll_s = 60 * num(f, "poll_min", 1440)?
@@ -673,7 +746,8 @@ pub fn command(route: u32, name: str, f: Vec<(str, str)>) -> Option<(Cmd, str, s
         20 => if is_hash(get(f, "hash")) { .Some((Cmd.Keep { hash: get(f, "hash"), on: get(f, "on") == "1" }, "/", "")) } else { .None },
         21 => if is_hash(get(f, "hash")) { .Some((Cmd.Drop { hash: get(f, "hash") }, "/", "")) } else { .None },
         22 => if is_number(get(f, "id")) { .Some((Cmd.Grab { tracker: get(f, "tracker"), id: get(f, "id") }, "/releases", "")) } else { .None },
-        23 => .Some((Cmd.TestClient { form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
+        26 => .Some((Cmd.TestClient { name: "", form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
+        23 => .Some((Cmd.TestClient { name: name.clone(), form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
         24 => .Some((Cmd.TestTracker { name: name.clone(), form: f.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
         25 => .Some((Cmd.TestTracker { name: "", form: f.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
         _ => .None,
@@ -714,7 +788,9 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Get, "/setup", 41)?
         b.add(.Post, "/filters/{name}", 10)?
         b.add(.Post, "/settings/app", 11)?
-        b.add(.Post, "/settings/client", 12)?
+        b.add(.Post, "/settings/client/{name}", 12)?
+        b.add(.Post, "/settings/client/{name}/remove", 34)?
+        b.add(.Post, "/settings/add-client", 26)?
         b.add(.Post, "/settings/tracker/{name}", 13)?
         b.add(.Post, "/settings/tracker/{name}/remove", 19)?
         b.add(.Post, "/settings/add", 25)?
@@ -725,7 +801,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Post, "/torrent/keep", 20)?
         b.add(.Post, "/torrent/remove", 21)?
         b.add(.Post, "/releases/grab", 22)?
-        b.add(.Post, "/settings/test-client", 23)?
+        b.add(.Post, "/settings/test-client/{name}", 23)?
         b.add(.Post, "/settings/test-tracker/{name}", 24)?
         b.add(.Post, "/login", 30)?
         b.add(.Post, "/setup", 31)?
@@ -810,7 +886,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
 
         // ---- signed in ----
         let query = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
-        if id >= 20 {
+        if id >= 20 && id < 30 {
             let .Some((cmd, next, text)) = command(id, name, form_in) else { return http.Response.text(400, "Bad request\n") }
             std.sync.Shared.with_mutex(hub, { mut x => if x.todo.len() < 50 { x.todo.push(cmd.clone()) }; if !text.is_empty() { x.result = text.clone(); x.result_at = now } })
             return go(next)

@@ -1,0 +1,138 @@
+namespace transfusarr.clients_tests
+
+priv fn hash(c: str) -> str { c.repeat(40) }
+
+test "0.2.5 settings turn into the first downloader" {
+    let c = std.json.decode<transfusarr.Config>("{\"usage_ssh\":\"/x\",\"qbit\":{\"url\":\"http://127.0.0.1:8080\",\"user\":\"u\",\"pass\":\"p\"},\"limits\":{}}")?
+    let _ = transfusarr.carry_over(mut c)
+    assert c.clients.len() == 1 && c.clients[0].name == "qbittorrent" && c.clients[0].kind == "qbittorrent"
+    assert c.clients[0].pass == "p" && c.clients[0].usage_ssh == "/x" && c.usage_ssh == "" && c.qbit.pass == ""
+    assert transfusarr.carry_over(mut c).is_empty()
+    assert c.clients.len() == 1 && transfusarr.check_config(c) is .None
+    // Never set up: nothing to carry over.
+    let n = std.json.decode<transfusarr.Config>("{\"qbit\":{\"url\":\"http://127.0.0.1:8080\",\"user\":\"\",\"pass\":\"\"},\"limits\":{}}")?
+    let _ = transfusarr.carry_over(mut n)
+    assert n.clients.is_empty()
+}
+
+test "0.2.5 upload counter goes on without a jump" {
+    let s = transfusarr.State { all_time: 500 }
+    assert transfusarr.add_upload(mut s, "a", 700, 100) == 200
+    // A second client starts from zero, and both add up.
+    assert transfusarr.add_upload(mut s, "b", 9000, 100) == 200
+    assert transfusarr.add_upload(mut s, "b", 9050, 100) == 250
+    assert transfusarr.add_upload(mut s, "a", 710, 100) == 260
+    assert s.all_time == 0 && s.counters.len() == 2
+}
+
+test "each tracker has its downloader" {
+    let t = transfusarr.Tracker { name: "demo", url: "https://t.example" }
+    let c = transfusarr.Config { limits: transfusarr.Limits {}, trackers: [t.clone()], clients: [transfusarr.Client { name: "a", url: "http://127.0.0.1:1", pass: "x" }] }
+    assert transfusarr.client_of(c, t) is .Some(x) && x.name == "a"
+    let _ = transfusarr.apply(mut c, 35, "", [("kind", "transmission"), ("url", "http://127.0.0.1:9091/"), ("name", "")])?
+    assert c.clients[1].name == "transmission" && c.clients[1].url == "http://127.0.0.1:9091" && c.trackers[0].client == "a"
+    let _ = transfusarr.apply(mut c, 13, "demo", [("url", "https://t.example"), ("poll_min", "1"), ("client", "transmission")])?
+    assert transfusarr.client_of(c, c.trackers[0]) is .Some(y) && y.kind == "transmission"
+    let used: Result<str, transfusarr.Oops> = try transfusarr.apply(mut c, 34, "transmission", [])
+    assert used is .Err(_)
+    let _ = transfusarr.apply(mut c, 34, "a", [])?
+    assert c.clients.len() == 1 && transfusarr.check_config(c) is .None
+    c.trackers[0].client = "gone"
+    assert transfusarr.check_config(c) is .Some(_)
+}
+
+test "downloaders with bad names, kinds or addresses are refused" {
+    let ok = transfusarr.Client { name: "a", url: "http://127.0.0.1:1", pass: "x" }
+    for b in [transfusarr.Client { name: "A b", ..ok.clone() }, transfusarr.Client { name: "", ..ok.clone() }, transfusarr.Client { kind: "x", ..ok.clone() }, transfusarr.Client { url: "http://box.example.org", ..ok.clone() }] {
+        assert transfusarr.check_config(transfusarr.Config { limits: transfusarr.Limits {}, clients: [b.clone()] }) is .Some(_)
+    }
+    assert transfusarr.check_config(transfusarr.Config { limits: transfusarr.Limits {}, clients: [ok.clone(), ok.clone()] }) is .Some(_)
+    assert transfusarr.needs_pass(transfusarr.Client { pass: "", ..ok.clone() })
+    assert !transfusarr.needs_pass(transfusarr.Client { pass: "", kind: "transmission", ..ok.clone() })
+}
+
+test "labels say whose a torrent is" {
+    assert transfusarr.label_for("demo") == "transfusarr-demo"
+    assert transfusarr.owner_of("transfusarr-demo") == .Some("demo")
+    for x in ["", "transfusarr", "transfusarr-", "my-transfusarr-demo", "movies"] { assert transfusarr.owner_of(x) is .None }
+}
+
+test "requests only ever name real hashes" {
+    assert transfusarr.hash_list([hash("a"), "all", "", hash("b")]) == "\"${hash("a")}\",\"${hash("b")}\""
+    assert transfusarr.hash_list(["all"]) == ""
+}
+
+test "Transmission: only ours, and unknown numbers mean unfinished" {
+    let v = transfusarr.tr_answer("{\"result\":\"success\",\"arguments\":{\"torrents\":[{\"hashString\":\"${hash("a")}\",\"labels\":[\"x\",\"transfusarr-demo\"],\"name\":\"A\",\"status\":6,\"error\":0,\"sizeWhenDone\":1000,\"leftUntilDone\":0,\"uploadedEver\":2500,\"secondsSeeding\":60,\"uploadLimit\":5,\"uploadLimited\":true,\"trackerStats\":[{\"seederCount\":-1},{\"seederCount\":7}]},{\"hashString\":\"${hash("b")}\",\"labels\":[\"movies\"]},{\"hashString\":\"${hash("c")}\",\"labels\":[\"transfusarr-demo\"],\"status\":0}]}}")?
+    let h = transfusarr.tr_parse(v)
+    assert h.len() == 2
+    assert h[0].category == "demo" && transfusarr.is_ours(h[0]) && h[0].state == "uploading" && h[0].left == 0 && h[0].seeders == 7 && h[0].up_limit == 5000 && h[0].seeded_s == 60
+    assert h[1].left == 1 && h[1].size == 0 && h[1].state == "stoppedDL"
+    let bad: Result<std.json.Value, transfusarr.Oops> = try transfusarr.tr_answer("{\"result\":\"no such method\",\"arguments\":{}}")
+    assert bad is .Err(_)
+}
+
+test "Deluge: only ours, and finished only when it says so" {
+    let v = transfusarr.de_answer("{\"id\":1,\"error\":null,\"result\":{\"${hash("a")}\":{\"name\":\"A\",\"label\":\"transfusarr-demo\",\"state\":\"Seeding\",\"is_finished\":true,\"total_wanted\":1000,\"total_remaining\":0,\"total_uploaded\":50,\"seeding_time\":9,\"max_upload_speed\":2.0,\"total_seeds\":3},\"${hash("b")}\":{\"name\":\"B\",\"label\":\"transfusarr-demo\",\"state\":\"Seeding\",\"is_finished\":false,\"total_wanted\":1000,\"total_remaining\":0,\"max_upload_speed\":-1.0,\"total_seeds\":-1},\"${hash("c")}\":{\"name\":\"C\",\"label\":\"tv\"}}}")?
+    let h = transfusarr.de_parse(v)
+    assert h.len() == 2
+    assert h[0].left == 0 && h[0].up_limit == 2048 && h[0].seeders == 3 && h[0].category == "demo" && h[0].state == "uploading"
+    assert h[1].left == 1 && h[1].up_limit == 0 && h[1].seeders == 0
+    let bad: Result<std.json.Value, transfusarr.Oops> = try transfusarr.de_answer("{\"id\":1,\"result\":null,\"error\":{\"message\":\"Not authenticated\",\"code\":1}}")
+    assert bad is .Err(_)
+}
+
+test "limits in each client's own steps are not sent again" {
+    for k in ["qbittorrent", "transmission", "deluge"] {
+        for n in [256u64, 999, 1500, 70_000] { let w = transfusarr.step_of(k, n); assert w > 0 && transfusarr.step_of(k, w) == w && !transfusarr.is_off(w, w) }
+    }
+    assert transfusarr.rpc_url("http://h:9091") == "http://h:9091/transmission/rpc" && transfusarr.rpc_url("https://h/u/rpc") == "https://h/u/rpc"
+}
+
+test "no daily limit unless one is set" {
+    let t = transfusarr.Tracker { name: "demo", url: "https://t.example", days: 7 }
+    let i = transfusarr.Item { id: "1", name: "A", size: 5 * transfusarr.GB, free: true, link: "https://t.example/x" }
+    assert t.max_per_day == 0 && transfusarr.wants(t, i, 500) is .Yes
+    t.max_per_day = 3
+    assert transfusarr.wants(t, i, 2) is .Yes && transfusarr.wants(t, i, 3) is .No
+}
+
+test "a tracker stopped with a daily limit of 0 stays stopped after the upgrade" {
+    let c = std.json.decode<transfusarr.Config>("{\"qbit\":{\"url\":\"http://127.0.0.1:8080\",\"pass\":\"p\"},\"limits\":{},\"trackers\":[{\"name\":\"a\",\"url\":\"https://a.example\",\"enabled\":true,\"max_per_day\":0},{\"name\":\"b\",\"url\":\"https://b.example\",\"enabled\":true,\"max_per_day\":3}]}")?
+    let off = transfusarr.carry_over(mut c)
+    assert off.len() == 1 && off[0] == "a" && !c.trackers[0].enabled && c.trackers[1].enabled
+    // Switched on again on purpose, it stays on.
+    c.trackers[0].enabled = true
+    assert transfusarr.carry_over(mut c).is_empty() && c.trackers[0].enabled
+}
+
+test "the hash of a torrent file" {
+    assert transfusarr.info_hash("d8:announce3:abc4:infod6:lengthi5e4:name1:a5:filesld4:pathl1:beeee3:zzzi1ee") == "27957d8e9e4b04bf13f1a6eb6d76c607aa4cb4fe"
+    for bad in ["", "d", "de", "x4:infoi1ee", "d4:info", "d4:infod", "d4:info99999999999:ae", "d3:abc", "d9:infoi1ee"] { assert transfusarr.info_hash(bad) == "" }
+}
+
+priv fn up(hash_of: str, uploaded: u64) -> transfusarr.Held {
+    transfusarr.Held { hash: hash(hash_of), name: "x", category: "demo", tags: "transfusarr", state: "uploading", size: 100, uploaded: uploaded, seeded_s: 0, left: 0, up_limit: 0 }
+}
+
+test "a seedbox report counts once, whoever did the uploading" {
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 1000 }
+    let links: Vec<transfusarr.Link> = [
+        transfusarr.Link { name: "a", report: "/x", got: .Some(seen), held: [up("a", 10)] },
+        transfusarr.Link { name: "b", report: "/x", got: .Some(seen), held: [up("b", 10)] },
+        transfusarr.Link { name: "c", got: .Some(seen), held: [up("c", 10)] },
+    ]
+    transfusarr.meter_reports(mut links)
+    assert transfusarr.uploaded_30d(links, 500) == 1000
+    // Since the report, each of them uploaded some more.
+    links[0].held = [up("a", 11)]
+    links[1].held = [up("b", 12)]
+    links[2].held = [up("c", 14)]
+    transfusarr.meter_reports(mut links)
+    assert transfusarr.uploaded_30d(links, 500) == 1007
+    // Without any report the clients' own counters are used.
+    links[0].got = .None
+    links[1].got = .None
+    links[2].meter.extra = 3
+    assert transfusarr.uploaded_30d(links, 500) == 503
+}

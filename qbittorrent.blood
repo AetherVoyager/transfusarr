@@ -1,0 +1,129 @@
+/// qBittorrent's Web API.
+namespace transfusarr
+
+@derive(std.Json)
+pub struct QbitTorrent {
+    pub hash: str
+    pub name: str
+    pub category: str = ""
+    pub tags: str = ""
+    pub state: str
+    pub size: i64
+    pub uploaded: i64
+    pub seeding_time: i64
+    pub amount_left: i64
+    pub up_limit: i64 = 0
+    pub num_complete: i64 = 0
+}
+
+/// Negative numbers mean "not known"; `left` then stays above zero, so nothing gets removed.
+pub fn parse_held(text: str) -> Vec<Held> fails { Oops } {
+    let rows = std.json.decode<Vec<QbitTorrent>>(text) catch { _ => fail Oops { why: "qBittorrent list not understood" } }
+    let out: Vec<Held> = []
+    for q in rows {
+        out.push(Held {
+            hash: q.hash.clone(),
+            name: q.name.clone(),
+            category: q.category.clone(),
+            tags: q.tags.clone(),
+            state: q.state.clone(),
+            size: if q.size > 0 { q.size.to_u64() } else { 0 },
+            uploaded: if q.uploaded > 0 { q.uploaded.to_u64() } else { 0 },
+            seeded_s: if q.seeding_time > 0 { q.seeding_time.to_u64() } else { 0 },
+            left: if q.amount_left >= 0 { q.amount_left.to_u64() } else { 1 },
+            up_limit: if q.up_limit > 0 { q.up_limit.to_u64() } else { 0 },
+            seeders: if q.num_complete > 0 { q.num_complete.to_u64() } else { 0 },
+        })
+    }
+    out
+}
+
+pub const LOGIN_REFUSED: str = "the login was refused"
+
+pub fn qbit_login(q: Client) -> str needs { http.Client } fails { Oops } {
+    let form = "username="
+    std.url.encode_component(mut form, q.user)
+    form.push("&password=")
+    std.url.encode_component(mut form, q.pass)
+    let req = http.ClientRequest.post("${q.url}/api/v2/auth/login").with_text_body(form)
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", move req)?
+    let cookie = r.headers.get("Set-Cookie") ?? ""
+    let first = cookie.split(";")
+    if r.status != 200 || first.is_empty() || !first[0].contains("SID=") { fail Oops { why: LOGIN_REFUSED.clone() } }
+    first[0].clone()
+}
+
+priv fn with_cookie(move r: http.ClientRequest, sid: str) -> http.ClientRequest fails { Oops } {
+    (move r).with_header("Cookie", sid) catch { _ => fail Oops { why: "bad request" } }
+}
+
+/// Only transfusarr's own torrents.
+pub fn qbit_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { Oops } {
+    let r = send("qBittorrent", with_cookie(http.ClientRequest.get("${q.url}/api/v2/torrents/info?tag=transfusarr"), sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent answered ${r.status}" } }
+    parse_held(body_text("qBittorrent", r)?)?
+}
+
+priv const EDGE: str = "transfusarr-7d1f0c52b9e84a36"
+
+pub fn upload_body(file: [u8], category: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for f in [("category", category.clone()), ("tags", "transfusarr")] {
+        b.push_bytes("--$EDGE\r\nContent-Disposition: form-data; name=\"${f.0}\"\r\n\r\n${f.1}\r\n")
+    }
+    b.push_bytes("--$EDGE\r\nContent-Disposition: form-data; name=\"torrents\"; filename=\"a.torrent\"\r\nContent-Type: application/x-bittorrent\r\n\r\n")
+    b.push_bytes(file)
+    b.push_bytes("\r\n--$EDGE--\r\n")
+    b
+}
+
+pub fn qbit_add(q: Client, sid: str, file: [u8], category: str) needs { http.Client } fails { Oops } {
+    let req = http.ClientRequest.post("${q.url}/api/v2/torrents/add").with_bytes_body(upload_body(file, category))
+        .with_header("Content-Type", "multipart/form-data; boundary=$EDGE") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", with_cookie(move req, sid)?)?
+    if r.status != 200 || body_text("qBittorrent", r)?.trim() != "Ok." { fail Oops { why: "qBittorrent did not take the torrent (${r.status})" } }
+}
+
+/// Deletes one torrent and its files. The hash check matters: qBittorrent also accepts "all".
+pub fn qbit_delete(q: Client, sid: str, hash: str) needs { http.Client } fails { Oops } {
+    if !is_hash(hash) { fail Oops { why: "refusing to delete: odd hash" } }
+    let req = http.ClientRequest.post("${q.url}/api/v2/torrents/delete").with_text_body("hashes=$hash&deleteFiles=true")
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", with_cookie(move req, sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent delete answered ${r.status}" } }
+}
+
+/// Limits the upload of these torrents to `limit` bytes per second each; 0 = no limit.
+pub fn qbit_slow(q: Client, sid: str, hashes: Vec<str>, limit: u64) needs { http.Client } fails { Oops } {
+    let list = ""
+    for h in hashes {
+        if !is_hash(h) { continue }
+        if !list.is_empty() { list.push("%7C") }
+        list.push(h)
+    }
+    if list.is_empty() { return }
+    let req = http.ClientRequest.post("${q.url}/api/v2/torrents/setUploadLimit").with_text_body("hashes=$list&limit=$limit")
+        .with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail Oops { why: "bad request" } }
+    let r = send("qBittorrent", with_cookie(move req, sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent upload limit answered ${r.status}" } }
+}
+
+@derive(std.Json)
+priv struct MainData { pub server_state: ServerState }
+
+@derive(std.Json)
+priv struct ServerState {
+    pub free_space_on_disk: i64 = 0
+    pub alltime_ul: i64 = 0
+}
+
+/// Free disk and all-time upload, from qBittorrent itself.
+pub fn qbit_numbers(q: Client, sid: str) -> (u64, u64) needs { http.Client } fails { Oops } {
+    let r = send("qBittorrent", with_cookie(http.ClientRequest.get("${q.url}/api/v2/sync/maindata"), sid)?)?
+    if r.status != 200 { fail Oops { why: "qBittorrent answered ${r.status}" } }
+    let m = std.json.decode<MainData>(body_text("qBittorrent", r)?) catch { _ => fail Oops { why: "qBittorrent numbers not understood" } }
+    let free: u64 = if m.server_state.free_space_on_disk > 0 { m.server_state.free_space_on_disk.to_u64() } else { 0 }
+    let up: u64 = if m.server_state.alltime_ul > 0 { m.server_state.alltime_ul.to_u64() } else { 0 }
+    (free, up)
+}

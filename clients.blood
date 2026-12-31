@@ -1,0 +1,121 @@
+/// The torrent clients. Each kind answers the same six questions; the engine does not know which one it talks to.
+namespace transfusarr
+
+pub fn kind_title(kind: str) -> str { match kind { "transmission" => "Transmission", "deluge" => "Deluge", _ => "qBittorrent" } }
+
+/// Signs in; what it returns goes along with every other call.
+pub fn client_login(q: Client) -> str needs { http.Client } fails { Oops } {
+    match q.kind { "transmission" => tr_login(q)?, "deluge" => de_login(q)?, _ => qbit_login(q)? }
+}
+
+/// Only transfusarr's own torrents.
+pub fn client_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { Oops } {
+    let v = match q.kind { "transmission" => tr_list(q, sid)?, "deluge" => de_list(q, sid)?, _ => qbit_list(q, sid)? }
+    for i in 0..v.len() { v[i].client = q.name.clone() }
+    v
+}
+
+pub fn client_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+    match q.kind { "transmission" => tr_add(q, sid, file, tracker)?, "deluge" => de_add(q, sid, file, tracker)?, _ => qbit_add(q, sid, file, tracker)? }
+}
+
+/// Deletes one torrent and its files.
+pub fn client_delete(q: Client, sid: str, hash: str) needs { http.Client } fails { Oops } {
+    match q.kind { "transmission" => tr_delete(q, sid, hash)?, "deluge" => de_delete(q, sid, hash)?, _ => qbit_delete(q, sid, hash)? }
+}
+
+/// Limits the upload of these torrents to `limit` bytes per second each; 0 = no limit.
+pub fn client_slow(q: Client, sid: str, hashes: Vec<str>, limit: u64) needs { http.Client } fails { Oops } {
+    match q.kind { "transmission" => tr_slow(q, sid, hashes, limit)?, "deluge" => de_slow(q, sid, hashes, limit)?, _ => qbit_slow(q, sid, hashes, limit)? }
+}
+
+/// Free disk, and an upload counter that only grows until the client starts it again.
+pub fn client_numbers(q: Client, sid: str) -> (u64, u64) needs { http.Client } fails { Oops } {
+    match q.kind { "transmission" => tr_numbers(q, sid)?, "deluge" => de_numbers(q, sid)?, _ => qbit_numbers(q, sid)? }
+}
+
+/// What a client can set: whole thousands of bytes for Transmission, whole KiB for Deluge.
+pub fn step_of(kind: str, limit: u64) -> u64 {
+    let unit: u64 = match kind { "transmission" => 1000, "deluge" => 1024, _ => 1 }
+    std.num.max<u64>(limit / unit, 1) * unit
+}
+
+// ---- marks and answers, shared by Transmission and Deluge ----
+
+priv const MARK: str = "transfusarr-"
+
+/// One label says both that a torrent is ours and which tracker it is from.
+pub fn label_for(tracker: str) -> str { "$MARK$tracker" }
+
+pub fn owner_of(label: str) -> Option<str> {
+    if !label.starts_with(MARK) || label.len() == MARK.len() { return .None }
+    .Some(label[MARK.len()..label.len()].clone())
+}
+
+/// `"a","b"` for a request; anything that is not a hash is left out.
+pub fn hash_list(hashes: Vec<str>) -> str {
+    let out = ""
+    for h in hashes {
+        if !is_hash(h) { continue }
+        if !out.is_empty() { out.push(",") }
+        out.push("\"$h\"")
+    }
+    out
+}
+
+pub fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+pub fn int_at(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(x) { x.as_i64() ?? -1 } else { -1 } }
+
+/// 0 when it is missing, negative or not a whole number.
+pub fn count_at(v: std.json.Value, key: str) -> u64 { let n = int_at(v, key); if n > 0 { n.to_u64() } else { 0 } }
+
+/// Bytes to go. Unknown reads as 1, so nothing gets removed.
+pub fn left_at(v: std.json.Value, key: str) -> u64 { let n = int_at(v, key); if n >= 0 { n.to_u64() } else { 1 } }
+
+/// Where the bencoded value at `from` ends, or None when the file is odd.
+priv fn after_value(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let depth: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c == 'd' || c == 'l' { depth += 1; i += 1 }
+        else if c == 'e' { if depth == 0 { return .None }; depth -= 1; i += 1 }
+        else if c == 'i' {
+            while i < b.len && b[i] != 'e' { i += 1 }
+            i += 1
+        } else {
+            let n: u64 = 0
+            let digits: u64 = 0
+            while i < b.len && b[i] >= '0' && b[i] <= '9' && digits < 10 { n = n * 10 + (b[i] - '0').to_u64(); digits += 1; i += 1 }
+            if digits == 0 || i >= b.len || b[i] != ':' { return .None }
+            i += 1 + n
+        }
+        if depth == 0 { return if i <= b.len { .Some(i) } else { .None } }
+    }
+    .None
+}
+
+/// The hash a client will know this .torrent file by; "" when the file is odd.
+pub fn info_hash(file: [u8]) -> str {
+    let key: [u8] = "4:info"
+    if file.len < 2 || file[0] != 'd' { return "" }
+    let i: u64 = 1
+    while i < file.len && file[i] != 'e' {
+        let .Some(v) = after_value(file, i) else { return "" }
+        let .Some(end) = after_value(file, v) else { return "" }
+        if file[i..v] == key { let d = std.crypto.sha1(file[v..end]); return hex(d) }
+        i = end
+    }
+    ""
+}
+
+/// A client's own words, short enough for one line.
+pub fn brief(text: str) -> str {
+    let line: str = text.split("\n")[0].clone()
+    if line.is_empty() { return "an error without a text" }
+    if line.len() <= 120 { return line }
+    let out = ""
+    for w in line.split(" ") { if out.len() + w.len() > 110 { break }; if !out.is_empty() { out.push(" ") }; out.push(w) }
+    "$out..."
+}

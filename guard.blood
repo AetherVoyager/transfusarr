@@ -34,14 +34,23 @@ pub fn brake(l: Limits, uploaded: u64, braked: bool) -> Option<u64> {
     .Some(if spent >= cap { 0 } else { (cap - spent) / 604_800 })
 }
 
-/// Adds what qBittorrent uploaded since the last look; returns the last 30 days.
-pub fn add_upload(mut s: State, all_time: u64, day: u64) -> u64 {
-    // A smaller number means a reset or another client: count on from there.
-    let more: u64 = if s.all_time > 0 && all_time > s.all_time { all_time - s.all_time } else { 0 }
-    s.all_time = all_time
+/// Adds what a client uploaded since the last look; returns the last 30 days of all clients.
+pub fn add_upload(mut s: State, of: str, all_time: u64, day: u64) -> u64 {
+    // Moved over from the time of one client.
+    let was = if s.counters.is_empty() { s.all_time } else { 0 }
+    for c in s.counters { if c.of == of { was = c.all_time } }
+    s.all_time = 0
+    s.counters.retain({ c => c.of != of })
+    s.counters.push(Counter { of: of.clone(), all_time: all_time })
+    // A smaller number means a reset: count on from there.
+    let more: u64 = if was > 0 && all_time > was { all_time - was } else { 0 }
     let last = s.days.len()
     if last > 0 && s.days[last - 1].day == day { s.days[last - 1].up += more } else { s.days.push(Day { day: day, up: more }) }
     s.days.retain({ d => d.day + 30 > day })
+    month(s)
+}
+
+pub fn month(s: State) -> u64 {
     let sum: u64 = 0
     for d in s.days { sum += d.up }
     sum

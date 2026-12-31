@@ -37,16 +37,16 @@ test "weak names and passwords" {
     assert transfusarr.weak("me", "long enough 1", "long enough 2") is .Some(_)
 }
 
-test "upload of the last 30 days from qBittorrent's all-time counter" {
+test "upload of the last 30 days from a client's all-time counter" {
     let s = transfusarr.State {}
-    assert transfusarr.add_upload(mut s, 500, 100) == 0
-    assert transfusarr.add_upload(mut s, 700, 100) == 200
-    assert transfusarr.add_upload(mut s, 750, 101) == 250
-    // Reset, or another client: only what comes after counts.
-    assert transfusarr.add_upload(mut s, 30, 101) == 250
-    assert transfusarr.add_upload(mut s, 60, 101) == 280
-    assert transfusarr.add_upload(mut s, 60, 130) == 80
-    assert transfusarr.add_upload(mut s, 60, 131) == 0
+    assert transfusarr.add_upload(mut s, "a", 500, 100) == 0
+    assert transfusarr.add_upload(mut s, "a", 700, 100) == 200
+    assert transfusarr.add_upload(mut s, "a", 750, 101) == 250
+    // Reset: only what comes after counts.
+    assert transfusarr.add_upload(mut s, "a", 30, 101) == 250
+    assert transfusarr.add_upload(mut s, "a", 60, 101) == 280
+    assert transfusarr.add_upload(mut s, "a", 60, 130) == 80
+    assert transfusarr.add_upload(mut s, "a", 60, 131) == 0
 }
 
 test "plain http only inside your own network" {

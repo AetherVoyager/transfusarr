@@ -1,0 +1,162 @@
+/// Transmission's RPC, version 3.00 and later (labels). A request without torrents would mean all of them,
+/// so nothing is sent without at least one checked hash.
+namespace transfusarr
+
+/// The address people know (http://host:9091) or the full RPC address behind a seedbox's proxy.
+pub fn rpc_url(url: str) -> str { if url.ends_with("/rpc") { url.clone() } else { "$url/transmission/rpc" } }
+
+priv fn basic(user: str, pass: str) -> str { "Basic ${std.enc.base64_str("$user:$pass", .Standard)}" }
+
+priv fn tr_send(q: Client, sid: str, body: str) -> http.ClientResponse needs { http.Client } fails { Oops } {
+    let req = http.ClientRequest.post(rpc_url(q.url)).with_json_body(body)
+    if !q.user.is_empty() || !q.pass.is_empty() { req = (move req).with_header("Authorization", basic(q.user, q.pass)) catch { _ => fail Oops { why: "bad request" } } }
+    if !sid.is_empty() { req = (move req).with_header("X-Transmission-Session-Id", sid) catch { _ => fail Oops { why: "bad request" } } }
+    send("Transmission", move req)?
+}
+
+/// The `arguments` of the answer.
+pub fn tr_answer(text: str) -> std.json.Value fails { Oops } {
+    let v = std.json.Value.parse(text) catch { _ => fail Oops { why: "Transmission's answer was not understood" } }
+    let result = text_at(v, "result")
+    if result != "success" { fail Oops { why: "Transmission said: ${brief(result)}" } }
+    v.get("arguments") catch { _ => fail Oops { why: "Transmission's answer was not understood" } }
+}
+
+priv fn tr_call(q: Client, sid: str, method: str, args: str) -> std.json.Value needs { http.Client } fails { Oops } {
+    let r = tr_send(q, sid, "{\"method\":\"$method\",\"arguments\":$args}")?
+    if r.status != 200 { fail Oops { why: "Transmission answered ${r.status}" } }
+    tr_answer(body_text("Transmission", r)?)?
+}
+
+/// Transmission hands out a session id with its first refusal (409).
+pub fn tr_login(q: Client) -> str needs { http.Client } fails { Oops } {
+    let ask = "{\"method\":\"session-get\",\"arguments\":{\"fields\":[\"rpc-version\"]}}"
+    let sid = ""
+    let r = tr_send(q, "", ask)?
+    if r.status == 409 {
+        sid = r.headers.get("X-Transmission-Session-Id") ?? ""
+        r = tr_send(q, sid, ask)?
+    }
+    if r.status == 401 { fail Oops { why: LOGIN_REFUSED.clone() } }
+    if r.status == 403 { fail Oops { why: "Transmission does not allow this address: check its whitelist" } }
+    if r.status != 200 { fail Oops { why: "Transmission answered ${r.status}" } }
+    let v = tr_answer(body_text("Transmission", r)?)?
+    if int_at(v, "rpc-version") < 16 { fail Oops { why: "this Transmission is too old: version 3.00 or later is needed" } }
+    // Some proxies answer without one; an empty id would look like "not signed in".
+    if sid.is_empty() { "none" } else { sid }
+}
+
+priv fn tr_state(status: i64, left: u64) -> str {
+    match status {
+        0 => if left == 0 { "stoppedUP" } else { "stoppedDL" },
+        3 => "queuedDL",
+        4 => "downloading",
+        5 => "queuedUP",
+        6 => "uploading",
+        _ => "checkingResumeData",
+    }
+}
+
+pub fn tr_parse(args: std.json.Value) -> Vec<Held> {
+    let out: Vec<Held> = []
+    let .Some(rows) = args.get_view("torrents") else { return out }
+    for i in 0..rows.len() {
+        let .Some(t) = rows.at_view(i) else { continue }
+        let owner = ""
+        if t.get_view("labels") is .Some(ls) {
+            for k in 0..ls.len() { if ls.at_view(k) is .Some(x) { if owner_of(x.as_str() ?? "") is .Some(n) { owner = n } } }
+        }
+        if owner.is_empty() { continue }
+        let left = left_at(t, "leftUntilDone")
+        let seeders: u64 = 0
+        if t.get_view("trackerStats") is .Some(ts) {
+            for k in 0..ts.len() { if ts.at_view(k) is .Some(x) { seeders = std.num.max<u64>(seeders, count_at(x, "seederCount")) } }
+        }
+        let slowed = t.get_view("uploadLimited") is .Some(x) && (x.as_bool() ?? false)
+        out.push(Held {
+            hash: text_at(t, "hashString"), name: text_at(t, "name"), category: owner, tags: "transfusarr",
+            state: if int_at(t, "error") == 3 { "missingFiles" } else { tr_state(int_at(t, "status"), left) },
+            size: count_at(t, "sizeWhenDone"), uploaded: count_at(t, "uploadedEver"), seeded_s: count_at(t, "secondsSeeding"),
+            left: left, up_limit: if slowed { count_at(t, "uploadLimit") * 1000 } else { 0 }, seeders: seeders,
+        })
+    }
+    out
+}
+
+/// Two steps: the details of everything would be a lot to ask of a client with many torrents.
+pub fn tr_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { Oops } {
+    let all = tr_call(q, sid, "torrent-get", "{\"fields\":[\"hashString\",\"labels\"]}")?
+    let mine: Vec<str> = []
+    for h in tr_parse(all) { mine.push(h.hash.clone()) }
+    let ids = hash_list(mine)
+    if ids.is_empty() { return [] }
+    tr_parse(tr_call(q, sid, "torrent-get", "{\"ids\":[$ids],\"fields\":[\"hashString\",\"labels\",\"name\",\"status\",\"error\",\"sizeWhenDone\",\"leftUntilDone\",\"uploadedEver\",\"secondsSeeding\",\"uploadLimit\",\"uploadLimited\",\"trackerStats\"]}")?)
+}
+
+/// Whose a torrent is: None when Transmission does not have it, "" when it is not ours.
+priv fn tr_owner(q: Client, sid: str, hash: str) -> Option<str> needs { http.Client } fails { Oops } {
+    let v = tr_call(q, sid, "torrent-get", "{\"ids\":[\"$hash\"],\"fields\":[\"hashString\",\"labels\"]}")?
+    let .Some(rows) = v.get_view("torrents") else { return .None }
+    if rows.len() == 0 { return .None }
+    let ours = tr_parse(v)
+    .Some(if ours.is_empty() { "" } else { ours[0].category.clone() })
+}
+
+priv const TR_HAS: str = "Transmission already has this torrent"
+
+/// Transmission 4 sets the label right away; 3.00 ignores it here.
+priv fn tr_put(q: Client, sid: str, file: [u8], tracker: str) -> str needs { http.Client } fails { Oops } {
+    let v = tr_call(q, sid, "torrent-add", "{\"metainfo\":\"${std.enc.base64_str(file, .Standard)}\",\"paused\":false,\"labels\":[\"${label_for(tracker)}\"]}")?
+    // Somebody else's torrent must not become ours.
+    if v.get_view("torrent-duplicate") is .Some(_) { fail Oops { why: TR_HAS.clone() } }
+    let hash = if v.get_view("torrent-added") is .Some(t) { text_at(t, "hashString") } else { "" }
+    if !is_hash(hash) { fail Oops { why: "Transmission did not take the torrent" } }
+    hash
+}
+
+pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+    let hash = info_hash(file)
+    if !hash.is_empty() {
+        if tr_owner(q, sid, hash)? is .Some(who) {
+            // Ours already: an earlier try got through, but its answer was lost.
+            if who == tracker { return }
+            fail Oops { why: TR_HAS.clone() }
+        }
+    }
+    let put: Result<str, Oops> = try tr_put(q, sid, file, tracker)
+    match put {
+        .Ok(h) => { hash = h },
+        .Err(e) => {
+            // It was not there before, so if it is now, this is the one just sent.
+            let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == TR_HAS { .Ok(.None) } else { try tr_owner(q, sid, hash) }
+            if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
+        },
+    }
+    let marked: Result<(), Oops> = try { let _ = tr_call(q, sid, "torrent-set", "{\"ids\":[\"$hash\"],\"labels\":[\"${label_for(tracker)}\"]}")? }
+    if marked is .Err(e) {
+        // Without its label nobody would ever remove it.
+        tr_delete(q, sid, hash)?
+        fail Oops { why: e.why.clone() }
+    }
+}
+
+pub fn tr_delete(q: Client, sid: str, hash: str) needs { http.Client } fails { Oops } {
+    if !is_hash(hash) { fail Oops { why: "refusing to delete: odd hash" } }
+    let _ = tr_call(q, sid, "torrent-remove", "{\"ids\":[\"$hash\"],\"delete-local-data\":true}")?
+}
+
+/// Transmission counts in thousands of bytes.
+pub fn tr_slow(q: Client, sid: str, hashes: Vec<str>, limit: u64) needs { http.Client } fails { Oops } {
+    let ids = hash_list(hashes)
+    if ids.is_empty() { return }
+    let how = if limit == 0 { "\"uploadLimited\":false" } else { "\"uploadLimited\":true,\"uploadLimit\":${std.num.max<u64>(limit / 1000, 1)}" }
+    let _ = tr_call(q, sid, "torrent-set", "{\"ids\":[$ids],$how}")?
+}
+
+/// Free disk and all-time upload.
+pub fn tr_numbers(q: Client, sid: str) -> (u64, u64) needs { http.Client } fails { Oops } {
+    let dir = text_at(tr_call(q, sid, "session-get", "{\"fields\":[\"download-dir\"]}")?, "download-dir")
+    let free = count_at(tr_call(q, sid, "free-space", "{\"path\":${std.json.encode(dir)}}")?, "size-bytes")
+    let v = tr_call(q, sid, "session-stats", "{}")?
+    (free, if v.get_view("cumulative-stats") is .Some(x) { count_at(x, "uploadedBytes") } else { 0 })
+}
