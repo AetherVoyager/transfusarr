@@ -65,7 +65,7 @@ pub fn check_config(c: Config) -> Option<str> {
         if !t.enabled { continue }
         if bad_address(t) is .Some(why) { return .Some("${t.name}: $why") }
         if t.token.is_empty() { return .Some("${t.name}: the API key is empty") }
-        if t.days == 0 { return .Some("${t.name}: set the site's required seeding days first (Filters)") }
+        if t.days == 0 { return .Some("${t.name}: fill in the site's required seeding days") }
         if t.ratio_pct < 100 { return .Some("${t.name}: the ratio must be at least 1.0") }
         if t.rule != "days" && t.rule != "either" && t.rule != "both" { return .Some("${t.name}: rule must be days, either or both") }
         if t.poll_s < 30 { return .Some("${t.name}: check the list at most every 30 seconds") }

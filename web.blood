@@ -382,10 +382,14 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     if t.enabled { h.push("<span>announces: ${esc(news)}</span><span>checked ${ago(at, now)}</span>") }
     h.push("</span></summary>")
     if !trouble.is_empty() { h.push("<p class='bad'>${esc(trouble)}</p>") }
-    if !t.enabled { h.push("<p class='dim'>Off: nothing is taken from it. ${if t.days == 0 { "Set its seeding days under <a href='/filters/$n'>its filter</a> first, then switch it on here." } else { "Switch it on below." }}</p>") }
+    if !t.enabled { h.push("<p class='dim'>Off: nothing is taken from it. ${if t.days == 0 { "Check its seeding days below, then switch it on." } else { "Switch it on below." }}</p>") }
     h.push("<form method='post' action='/settings/tracker/$n'><div class='fields'>")
     h.push(input("Address", "url", "text", t.url, ""))
     h.push(input("API key", "token", "password", "", if t.token.is_empty() { "Not set. On the site: Settings, then API key" } else { "Saved. Leave empty to keep it" }))
+    // Not set yet: offer what we know of the site's rule.
+    let rule = t.days
+    if rule == 0 { for k in known() { if k.name == t.name { rule = k.days } } }
+    h.push(input("Required seeding days", "days", "number", if rule == 0 { "" } else { "$rule" }, "From the site's hit-and-run rule. Check it on the site: nothing is removed earlier"))
     h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
@@ -561,6 +565,7 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API key again when changing the address" } }
             c.trackers[i].url = url
             if !get(f, "token").is_empty() { c.trackers[i].token = get(f, "token") }
+            if !get(f, "days").is_empty() { c.trackers[i].days = num(f, "days", 3650)? }
             c.trackers[i].poll_s = 60 * num(f, "poll_min", 1440)?
             c.trackers[i].enabled = get(f, "enabled") == "1"
             "/settings?tab=indexers&saved=1"

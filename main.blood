@@ -277,7 +277,7 @@ priv fn try_out(cmd: Cmd, mut refused: str) -> str needs { http.Client, std.sys.
                 if adds && c.trackers[last].days == 0 {
                     for i in items { if i.need_days > c.trackers[last].days { c.trackers[last].days = i.need_days } }
                     c.trackers[last].enabled = c.trackers[last].days > 0
-                    more = if c.trackers[last].enabled { " Its feed asks for ${c.trackers[last].days} seeding days." } else { " Set its required seeding days under Filters to switch it on." }
+                    more = if c.trackers[last].enabled { " Its feed asks for ${c.trackers[last].days} seeding days." } else { " Fill in its required seeding days below to switch it on." }
                 }
                 save_config(c)?
                 n
