@@ -56,6 +56,7 @@ pub fn parse_one(text: str) -> Item fails { Oops } {
 }
 
 priv fn ask(t: Tracker, path: str) -> str needs { http.Client } fails { Oops } {
+    if t.token.is_empty() { fail Oops { why: "the API token is not set" } }
     let req = http.ClientRequest.get("${t.url}$path").with_timeout(secs(20))
         .with_header("Accept", "application/json") catch { _ => fail Oops { why: "bad request" } }
     let authed = (move req).with_bearer(t.token) catch { _ => fail Oops { why: "tracker token has invalid characters" } }

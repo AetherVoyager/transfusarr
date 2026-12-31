@@ -8,8 +8,9 @@ pub enum Cmd {
     Keep { hash: str, on: bool }
     Drop { hash: str }
     Grab { tracker: str, id: str }
-    TestClient
-    TestTracker { name: str }
+    /// Tries what was typed and saves it only if it works.
+    TestClient { form: Vec<(str, str)> }
+    TestTracker { name: str, form: Vec<(str, str)> }
 }
 
 pub struct Live {

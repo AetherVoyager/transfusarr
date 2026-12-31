@@ -39,7 +39,7 @@ pub fn split_words(s: str) -> Vec<str> {
 }
 
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
@@ -325,7 +325,7 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
                 h.push(input("API token", "token", "password", "", key))
                 h.push(input("Check the list every (seconds)", "poll_s", "number", "${t.poll_s}", "Backup for missed announces"))
                 h.push(check("Use this tracker", "enabled", t.enabled, "Needs a token and the required days"))
-                h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/${esc(t.name)}'>Test saved settings</button><a href='/filters/${esc(t.name)}'>Edit filter</a></div></form></div>")
+                h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/${esc(t.name)}'>Test, then save</button><a href='/filters/${esc(t.name)}'>Edit filter</a></div></form></div>")
             }
             h.push("<form class='panel' method='post' action='/settings/add'><h2>Add a UNIT3D tracker</h2><div class='fields'>")
             h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -"))
@@ -358,7 +358,7 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
             h.push(input("Web UI address", "url", "text", c.qbit.url, "https://, or http:// on this machine or your own network"))
             h.push(input("User", "user", "text", c.qbit.user, ""))
             h.push(input("Password", "pass", "password", "", key))
-            h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client'>Test saved settings</button></div></form>")
+            h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client'>Test, then save</button></div></form>")
         },
         "account" => {
             let user = if l.gate.account is .Some(a) { a.user.clone() } else { "" }
@@ -463,6 +463,7 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
         13 => {
             let i = index_of(c, name)?
             let url = site(get(f, "url"))
+            if !is_safe_url(url) { fail Oops { why: "the tracker's address must start with https://" } }
             if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API token again when changing the address" } }
             c.trackers[i].url = url
             if !get(f, "token").is_empty() { c.trackers[i].token = get(f, "token") }
@@ -510,8 +511,8 @@ pub fn command(route: u32, name: str, f: Vec<(str, str)>) -> Option<(Cmd, str, s
         20 => if is_hash(get(f, "hash")) { .Some((Cmd.Keep { hash: get(f, "hash"), on: get(f, "on") == "1" }, "/", "")) } else { .None },
         21 => if is_hash(get(f, "hash")) { .Some((Cmd.Drop { hash: get(f, "hash") }, "/", "")) } else { .None },
         22 => if is_number(get(f, "id")) { .Some((Cmd.Grab { tracker: get(f, "tracker"), id: get(f, "id") }, "/releases", "")) } else { .None },
-        23 => .Some((Cmd.TestClient, "/settings?tab=client&wait=1", "Testing...")),
-        24 => .Some((Cmd.TestTracker { name: name.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
+        23 => .Some((Cmd.TestClient { form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
+        24 => .Some((Cmd.TestTracker { name: name.clone(), form: f.clone() }, "/settings?tab=indexers&wait=1", "Testing...")),
         _ => .None,
     }
 }

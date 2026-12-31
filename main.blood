@@ -243,7 +243,7 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, u: Option<Usage>, held: Vec<Held
             s.grabs.push(Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
             save(s)?
         },
-        .TestClient | .TestTracker { name: _ } => {},
+        .TestClient { form: _ } | .TestTracker { name: _, form: _ } => {},
     }
 }
 
@@ -252,18 +252,34 @@ priv fn show_result(hub: std.sync.Shared<std.sync.Mutex<Live>>, text: str) needs
     std.sync.Shared.with_mutex(hub, { mut l => l.result = text.clone(); l.result_at = t })
 }
 
-/// Connection tests. A login qBittorrent already refused is not tried again.
-priv fn try_out(c: Config, cmd: Cmd, refused: str) -> str needs { http.Client } {
+/// Connection tests: tries what was typed and saves it only if it works. A login qBittorrent already refused is not tried again.
+priv fn try_out(cmd: Cmd, mut refused: str) -> str needs { http.Client, std.sys.Fs } {
     match cmd {
-        .TestTracker { name } => {
-            let r: Result<u64, Oops> = try { latest(find_tracker(c, name)?)?.len() }
-            match r { .Ok(n) => "$name works: $n releases listed.", .Err(e) => "$name failed: ${e.why}." }
+        .TestTracker { name, form } => {
+            let r: Result<u64, Oops> = try {
+                let c = load_config()?
+                let _ = apply(mut c, 13, name, form)?
+                if check_config(c) is .Some(why) { fail Oops { why: why } }
+                let n = latest(find_tracker(c, name)?)?.len()
+                save_config(c)?
+                n
+            }
+            match r { .Ok(n) => "$name works: $n releases listed. Saved.", .Err(e) => "$name failed: ${e.why}. Nothing was saved." }
         },
-        .TestClient => {
-            if c.qbit.pass.is_empty() { return "qBittorrent failed: the password is not set." }
-            if who(c) == refused { return "qBittorrent failed: it refused this login. Correct it first." }
-            let r: Result<u64, Oops> = try { held(c.qbit, login(c.qbit)?)?.len() }
-            match r { .Ok(n) => "qBittorrent works: $n torrents from transfusarr.", .Err(e) => "qBittorrent failed: ${e.why}." }
+        .TestClient { form } => {
+            let r: Result<u64, Oops> = try {
+                let c = load_config()?
+                let _ = apply(mut c, 12, "", form)?
+                if check_config(c) is .Some(why) { fail Oops { why: why } }
+                if c.qbit.pass.is_empty() { fail Oops { why: "the password is not set" } }
+                if who(c) == refused { fail Oops { why: "it already refused this login" } }
+                let sid: Result<str, Oops> = try login(c.qbit)
+                if sid is .Err(e) && e.why == LOGIN_REFUSED { refused = who(c) }
+                let n = held(c.qbit, sid?)?.len()
+                save_config(c)?
+                n
+            }
+            match r { .Ok(n) => "qBittorrent works: $n torrents from transfusarr. Saved.", .Err(e) => "qBittorrent failed: ${e.why}. Nothing was saved." }
         },
         _ => "",
     }
@@ -308,7 +324,8 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         let obeyed = false
         let round: Result<(), Oops> = try {
             cfg = load_config()?
-            for d in todo { if d is .TestClient || d is .TestTracker { show_result(hub, try_out(cfg, d, refused)) } }
+            for d in todo { if d is .TestClient { form: _ } || d is .TestTracker { name: _, form: _ } { show_result(hub, try_out(d, mut refused)) } }
+            if !todo.is_empty() { cfg = load_config()? }
             let now = now_s()
             // Announces go first, so fresh numbers are fetched before only when there are none at all.
             if !cfg.usage_ssh.is_empty() && now >= usage_next && (reported is .None || inbox.is_empty()) {
@@ -372,7 +389,7 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         }
         if round is .Err(e) { problem = e.why.clone() }
         if !obeyed {
-            for d in todo { if !(d is .TestClient) && !(d is .TestTracker) { show_result(hub, "Not done: $problem."); note(mut s, "your request was not done: $problem"); break } }
+            for d in todo { if !(d is .TestClient { form: _ }) && !(d is .TestTracker { name: _, form: _ }) { show_result(hub, "Not done: $problem."); note(mut s, "your request was not done: $problem"); break } }
         }
         let shown = problem.clone()
         for x in issues { if shown.is_empty() { shown = "${x.name}: ${x.why}" } }
