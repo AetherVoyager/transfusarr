@@ -35,6 +35,12 @@ pub struct Live {
     pub want_signout: bool = false
     pub at: u64 = 0
     pub problem: str = ""
+    /// When qBittorrent last answered, and what is wrong with it now.
+    pub client_at: u64 = 0
+    pub client_problem: str = ""
+    /// Each tracker's last look at its list, and its trouble.
+    pub polled: Vec<(str, u64)> = []
+    pub issues: Vec<(str, str)> = []
     pub usage: Option<Usage> = .None
     pub held: Vec<Held> = []
     pub state: State = State {}

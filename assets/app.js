@@ -4,9 +4,12 @@
   if (!main) return;
   const keys = () => new Set([...main.querySelectorAll("[data-key]")].map((e) => e.dataset.key));
   const vars = () => new Map([...main.querySelectorAll("[data-flow]")].map((e) => [e.dataset.flow, e.getAttribute("style")]));
+  // Never wipe what was typed but not saved.
+  const edited = () => [...main.querySelectorAll("input:not([type=hidden])")].some((e) => e.type === "checkbox" ? e.checked !== e.defaultChecked : e.value !== e.defaultValue)
+    || [...main.querySelectorAll("select")].some((e) => e.selectedIndex > 0 && !e.options[e.selectedIndex].defaultSelected);
   let busy = false;
   async function refresh() {
-    if (busy || document.hidden || main.contains(document.activeElement) || !getSelection().isCollapsed) return;
+    if (busy || document.hidden || main.contains(document.activeElement) || !getSelection().isCollapsed || edited()) return;
     busy = true;
     try {
       const r = await fetch(location.href, { redirect: "manual", cache: "no-store" });
@@ -15,7 +18,9 @@
       const next = new DOMParser().parseFromString(await r.text(), "text/html").querySelector("main");
       if (!next) return;
       const known = keys(), old = vars();
+      const open = new Map([...main.querySelectorAll("details[id]")].map((e) => [e.id, e.open]));
       main.replaceChildren(...next.childNodes);
+      for (const e of main.querySelectorAll("details[id]")) if (open.has(e.id)) e.open = open.get(e.id);
       if (next.dataset.live) main.dataset.live = next.dataset.live; else clearInterval(timer);
       for (const e of main.querySelectorAll("[data-key]")) if (!known.has(e.dataset.key)) e.classList.add("new");
       // Start from the old level, so the change is seen flowing.

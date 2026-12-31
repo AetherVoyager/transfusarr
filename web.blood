@@ -347,7 +347,7 @@ priv fn irc_form(t: Tracker, l: Live) -> str {
     if t.irc.enabled { state = if t.enabled { "connecting" } else { "off, because the tracker is off" }; cls = "warn" }
     for x in l.irc { if x.name == t.name { state = x.state.clone(); cls = if x.state == "listening" { "ok" } else { "warn" }; problem = x.problem.clone(); count = x.count } }
     let open = if known || t.irc.enabled { " open" } else { "" }
-    let h = "<details class='panel'$open><summary><h2>${esc(t.name)} on IRC</h2><span class='$cls'>${esc(state)}</span></summary>"
+    let h = "<details class='panel' id='irc-${esc(t.name)}'$open><summary><h2>${esc(t.name)} on IRC</h2><span class='$cls'>${esc(state)}</span></summary>"
     if !problem.is_empty() { h.push("<p class='bad'>${esc(problem)}</p>") }
     if t.irc.enabled { h.push("<p class='dim'>Heard $count since it connected.</p>") }
     if known { h.push("<p class='dim'>The server, channel and announcer are filled in as we know them. Add your nick; the site's wiki says whether it needs an account.</p>") }
@@ -365,7 +365,35 @@ priv fn irc_form(t: Tracker, l: Live) -> str {
     h
 }
 
-priv fn settings(c: Config, l: Live, tab: str) -> str {
+/// A saved tracker: how it is doing, and its settings when opened.
+priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
+    let n = esc(t.name)
+    let trouble = ""
+    let at: u64 = 0
+    for x in l.issues { if x.0 == t.name { trouble = x.1.clone() } }
+    for x in l.polled { if x.0 == t.name { at = x.1 } }
+    let (state, cls) = if !t.enabled { ("off", "") } else if !trouble.is_empty() { ("trouble", " failed") } else if at == 0 { ("waiting", " waiting") } else { ("working", " listening") }
+    let news = "list only"
+    if c.matrix.enabled && c.matrix.tracker == t.name { news = "Matrix ${l.room}" }
+    for x in l.irc { if x.name == t.name { news = "IRC ${x.state}" } }
+    let days = if t.days == 0 { "<span class='warn'>seeding days not set</span>" } else if t.days == 1 { "<span>1 seeding day</span>" } else { "<span>${t.days} seeding days</span>" }
+    let saved = if t.token.is_empty() { "<span class='warn'>no API key</span>" } else { "" }
+    let h = "<details class='item' id='t-$n'><summary><span class='name'>$n</span><span class='stamp$cls'>$state</span><span class='meta'><span>${esc(home(t))}</span><span>${if t.kind == "torznab" { "Torznab feed" } else { "UNIT3D" }}</span>$days$saved"
+    if t.enabled { h.push("<span>announces: ${esc(news)}</span><span>checked ${ago(at, now)}</span>") }
+    h.push("</span></summary>")
+    if !trouble.is_empty() { h.push("<p class='bad'>${esc(trouble)}</p>") }
+    if !t.enabled { h.push("<p class='dim'>Off: nothing is taken from it. ${if t.days == 0 { "Set its seeding days under <a href='/filters/$n'>its filter</a> first, then switch it on here." } else { "Switch it on below." }}</p>") }
+    h.push("<form method='post' action='/settings/tracker/$n'><div class='fields'>")
+    h.push(input("Address", "url", "text", t.url, ""))
+    h.push(input("API key", "token", "password", "", if t.token.is_empty() { "Not set. On the site: Settings, then API key" } else { "Saved. Leave empty to keep it" }))
+    h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
+    h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
+    h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
+    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter and IRC settings are deleted here. Its torrents stay in qBittorrent, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details></details>")
+    h
+}
+
+priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
     let h = "<div class='tabs'>"
     for t in [("app", "General"), ("client", "qBittorrent"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account")] {
         let on = if t.0 == tab || (tab.is_empty() && t.0 == "app") { " class='on' aria-current='page'" } else { "" }
@@ -374,14 +402,10 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
     h.push("</div>")
     match tab {
         "indexers" => {
-            for t in c.trackers {
-                let key = if t.token.is_empty() { "Not set. On the site: Settings, then API key" } else { "Saved. Leave empty to keep it" }
-                h.push("<div class='panel'><h2>${esc(t.name)}</h2><form method='post' action='/settings/tracker/${esc(t.name)}'><div class='fields'>")
-                h.push(input("Address", "url", "text", t.url, ""))
-                h.push(input("API key", "token", "password", "", key))
-                h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
-                h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
-                h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/${esc(t.name)}'>Test, then save</button><a href='/filters/${esc(t.name)}'>Edit filter</a></div></form></div>")
+            if c.trackers.is_empty() { h.push("<p class='dim' style='margin-bottom:1.6rem'>No trackers yet. Add your first one here.</p>") } else {
+                h.push("<section>")
+                for t in c.trackers { h.push(tracker_item(c, t, l, now)) }
+                h.push("</section>")
             }
             h.push(add_form(c))
         },
@@ -409,11 +433,23 @@ priv fn settings(c: Config, l: Live, tab: str) -> str {
         },
         "client" => {
             let key = if c.qbit.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }
-            h.push("<form class='panel' method='post' action='/settings/client'><h2>qBittorrent</h2><div class='fields'>")
+            let fresh = c.qbit.pass.is_empty()
+            let bad = !l.client_problem.is_empty()
+            let (state, cls) = if fresh { ("not set up", "") } else if bad { ("trouble", " failed") } else if l.client_at == 0 { ("connecting", " waiting") } else { ("connected", " listening") }
+            h.push("<section><details class='item' id='client'${if fresh || bad { " open" } else { "" }}><summary><span class='name'>qBittorrent</span><span class='stamp$cls'>$state</span><span class='meta'><span>${esc(c.qbit.url)}</span>")
+            if !c.qbit.user.is_empty() { h.push("<span>user ${esc(c.qbit.user)}</span>") }
+            if l.client_at > 0 {
+                h.push("<span>${l.held.len()} torrents from Transfusarr</span>")
+                if l.usage is .Some(u) { h.push("<span>${if u.used == 0 { "${gb(u.quota)} free" } else { "${gb(u.used)} used of ${gb(u.quota)}" }}</span>") }
+                h.push("<span>answered ${ago(l.client_at, now)}</span>")
+            }
+            h.push("</span></summary>")
+            if bad { h.push("<p class='bad'>${esc(l.client_problem)}</p>") }
+            h.push("<form method='post' action='/settings/client'><div class='fields'>")
             h.push(input("Web UI address", "url", "text", c.qbit.url, "https://, or http:// on this machine or your own network"))
             h.push(input("User", "user", "text", c.qbit.user, ""))
             h.push(input("Password", "pass", "password", "", key))
-            h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client'>Test, then save</button></div></form>")
+            h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client'>Test, then save</button></div></form></details></section><p class='dim'>Transfusarr works with one qBittorrent at a time.</p>")
         },
         "account" => {
             let user = if l.gate.account is .Some(a) { a.user.clone() } else { "" }
@@ -567,6 +603,11 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             c.matrix.enabled = true
             "/settings?tab=announce"
         },
+        19 => {
+            let _ = index_of(c, name)?
+            c.trackers.retain({ t => t.name != name })
+            "/settings?tab=indexers&saved=1"
+        },
         18 => {
             let at = index_of(c, name)?
             let old = c.trackers[at].irc.clone()
@@ -645,6 +686,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Post, "/settings/app", 11)?
         b.add(.Post, "/settings/client", 12)?
         b.add(.Post, "/settings/tracker/{name}", 13)?
+        b.add(.Post, "/settings/tracker/{name}/remove", 19)?
         b.add(.Post, "/settings/add", 25)?
         b.add(.Post, "/settings/room", 15)?
         b.add(.Post, "/settings/irc/{name}", 18)?
@@ -792,7 +834,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
                         let joining = false
                         for x in l.irc { if x.state != "listening" { joining = true } }
                         let waiting = (tab == "announce" && (joining || !l.code.is_empty() || l.room != "off")) || (get(query, "wait") == "1" && l.result == "Testing...")
-                        shell("Settings", "Settings", if waiting { 3 } else { 0 }, l, "$saved${settings(c, l, tab)}")
+                        shell("Settings", "Settings", if waiting { 3 } else if tab == "indexers" || tab == "client" { 10 } else { 0 }, l, "$saved${settings(c, l, tab, now)}")
                     },
                 },
             },

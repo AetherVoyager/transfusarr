@@ -449,6 +449,11 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         std.sync.Shared.with_mutex(hub, { mut l =>
             l.at = t
             l.problem = shown.clone()
+            if obeyed { l.client_at = t }
+            l.client_problem = if obeyed { "" } else { problem.clone() }
+            l.polled = polled.clone()
+            l.issues = []
+            for x in issues { l.issues.push((x.name.clone(), x.why.clone())) }
             l.usage = if usage is .Some { usage } else { reported }
             l.held = held_now.clone()
             l.state = s.clone()
