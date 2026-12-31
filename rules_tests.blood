@@ -60,7 +60,7 @@ test "removal: never touches what it must not" {
 }
 
 test "grab: filter" {
-    let t = tracker()
+    let t = transfusarr.Tracker { max_per_day: 3, ..tracker() }
     assert yes(transfusarr.wants(t, item(), 0))
     assert !yes(transfusarr.wants(t, item(), 3))
     assert !yes(transfusarr.wants(t, transfusarr.Item { free: false, ..item() }, 0))

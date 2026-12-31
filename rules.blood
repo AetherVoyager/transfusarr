@@ -27,7 +27,7 @@ pub struct Item {
     pub need_days: u64 = 0
 }
 
-/// A torrent as qBittorrent reports it.
+/// A torrent as its client reports it. `state` and `tags` use qBittorrent's words for every client.
 pub struct Held {
     pub hash: str
     pub name: str
@@ -42,6 +42,8 @@ pub struct Held {
     pub up_limit: u64
     /// Seeders the tracker counts, normally with us among them; 0 = not known.
     pub seeders: u64 = 0
+    /// Name of the client that holds it.
+    pub client: str = ""
 }
 
 /// Someone else would keep the torrent alive. When the tracker's count is not known, the answer is no.
@@ -69,13 +71,13 @@ pub fn wants(t: Tracker, i: Item, today: u64) -> Verdict {
     if t.freeleech_only && !i.free { return .No { why: "not freeleech" } }
     for w in t.must { if !has_word(i.name, w) { return .No { why: "name lacks $w" } } }
     for w in t.never { if has_word(i.name, w) { return .No { why: "name has $w" } } }
-    if today >= t.max_per_day { return .No { why: "daily limit reached" } }
+    if t.max_per_day > 0 && today >= t.max_per_day { return .No { why: "daily limit reached" } }
     // Never send the key to another site.
     if !i.link.starts_with("${home(t)}/") { return .No { why: "download link is on another site" } }
     .Yes { why: "matches" }
 }
 
-/// qBittorrent states in which a finished torrent is settled.
+/// States in which a finished torrent is settled.
 pub fn is_settled(state: str) -> bool {
     match state {
         "uploading" | "stalledUP" | "queuedUP" | "forcedUP" | "pausedUP" | "stoppedUP" => true,
@@ -83,7 +85,7 @@ pub fn is_settled(state: str) -> bool {
     }
 }
 
-/// `tags` is qBittorrent's comma-separated list.
+/// `tags` is a comma-separated list.
 pub fn is_ours(h: Held) -> bool {
     for t in h.tags.split(",") { if t.trim() == "transfusarr" { return true } }
     false

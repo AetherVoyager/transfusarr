@@ -60,7 +60,7 @@ priv fn tell(mut s: State, key: str) {
     if s.told.len() > 2000 { drop_first(mut s.told) }
 }
 
-/// Bytes still to arrive: what qBittorrent has left, plus grabs from the last 10 minutes it may not list yet.
+/// Bytes still to arrive: what the clients have left, plus grabs from the last 10 minutes they may not list yet.
 pub fn pending(s: State, held: Vec<Held>, now: u64) -> u64 {
     let n: u64 = 0
     for h in held { n += h.left }
@@ -81,7 +81,7 @@ priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, n
 }
 
 /// Decides on one new release and, when `grab` is on, takes it. `at` is the tracker's seen-list.
-priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, u: Option<Usage>, held: Vec<Held>, sid: str, i: Item, via: str)
+priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, via: str)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
     let now = now_s()
     let from = if now > 86_400 { now - 86_400 } else { 0 }
@@ -90,7 +90,8 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, u: Option<Usage>,
         mark_seen(mut s, at, i.id)
         return
     }
-    if has_room(u, c.limits, pending(s, held, now), i.size, now) is .No { why } {
+    let (q, k) = link_for(c, t, n)?
+    if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } {
         // Stays unseen: it is taken later if room appears while still listed.
         let key = "room ${t.name} ${i.id}"
         if times_told(s, key) == 0 { record(mut s, t.name, i, "waiting", why, via, now); tell(mut s, key) }
@@ -99,7 +100,7 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, u: Option<Usage>,
     if c.grab {
         let done: Result<(), Oops> = try {
             let file = torrent_file(i)?
-            add(c.qbit, sid, file, t.name)?
+            client_add(q, n.links[k].sid, file, t.name)?
         }
         if done is .Err(e) {
             let key = "fail ${t.name} ${i.id}"
@@ -118,7 +119,7 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, u: Option<Usage>,
     save(s)?
 }
 
-priv fn poll(c: Config, t: Tracker, mut s: State, u: Option<Usage>, held: Vec<Held>, sid: str)
+priv fn poll(c: Config, t: Tracker, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
     let items = latest(t)?
     let .Some(at) = seen_at(s, t.name) else {
@@ -132,12 +133,12 @@ priv fn poll(c: Config, t: Tracker, mut s: State, u: Option<Usage>, held: Vec<He
     }
     for i in items {
         if s.seen[at].ids.contains(i.id) { continue }
-        consider(c, t, mut s, at, u, held, sid, i, "list")?
+        consider(c, t, mut s, at, n, i, "list")?
     }
 }
 
 /// An announce is only a hint: the tracker itself is asked for the size, freeleech and link.
-priv fn hear(c: Config, a: Ann, mut s: State, u: Option<Usage>, held: Vec<Held>, sid: str)
+priv fn hear(c: Config, a: Ann, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
     for t in c.trackers {
         if t.name != a.tracker || !t.enabled { continue }
@@ -147,7 +148,7 @@ priv fn hear(c: Config, a: Ann, mut s: State, u: Option<Usage>, held: Vec<Held>,
         let hint = Item { id: a.id.clone(), name: a.name.clone(), size: a.size, free: a.free, link: "${home(t)}/" }
         let i = if a.size > 0 && wants(t, hint, 0) is .No { hint.clone() } else { release(t, a.id)? }
         if i.id != a.id { fail Oops { why: "${t.name}: tracker returned another release" } }
-        consider(c, t, mut s, at, u, held, sid, i, "announce")?
+        consider(c, t, mut s, at, n, i, "announce")?
         let ms = std.sys.Clock.wall().ns / 1_000_000 - a.at_ms.to_i64()
         if a.at_ms > 0 && ms >= 0 { note(mut s, "${t.name}: handled $ms ms after the announce") }
         return
@@ -157,19 +158,20 @@ priv fn hear(c: Config, a: Ann, mut s: State, u: Option<Usage>, held: Vec<Held>,
 priv fn as_item(h: Held) -> Item { Item { id: "", name: h.name.clone(), size: h.size, free: false, link: "" } }
 
 /// Deletes one of transfusarr's torrents with its files, and remembers what it earned.
-priv fn drop_torrent(c: Config, mut s: State, h: Held, sid: str, why: str, via: str)
+priv fn drop_torrent(c: Config, mut s: State, h: Held, n: Net, why: str, via: str)
     needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
     if !is_ours(h) { fail Oops { why: "not added by transfusarr" } }
-    delete(c.qbit, sid, h.hash)?
+    let (q, k) = link_named(c, h.client, n)?
+    client_delete(q, n.links[k].sid, h.hash)?
     record(mut s, h.category, as_item(h), "removed", why, via, now_s())
     if h.left == 0 { s.done.push(Done { name: h.name.clone(), size: h.size, uploaded: h.uploaded, seeded_s: h.seeded_s }) }
     if s.done.len() > 2000 { drop_first(mut s.done) }
 }
 
 /// Removes what has done its duty, and downloads that are dead.
-priv fn clean(c: Config, mut s: State, held: Vec<Held>, sid: str)
+priv fn clean(c: Config, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
-    for h in held {
+    for h in n.held {
         if s.keep.contains(h.hash) { continue }
         for t in c.trackers {
             if h.category != t.name { continue }
@@ -185,7 +187,11 @@ priv fn clean(c: Config, mut s: State, held: Vec<Held>, sid: str)
                 if times_told(s, key) == 0 { note(mut s, "${t.name}: keeping ${h.name}: its rule is met, but no other seeder is known"); tell(mut s, key) }
                 break
             }
-            if c.remove { drop_torrent(c, mut s, h, sid, why, "rule")? } else {
+            if c.remove {
+                // One client's trouble must not stop the others.
+                let r: Result<(), Oops> = try drop_torrent(c, mut s, h, n, why, "rule")
+                if r is .Err(e) { let key = "undone ${h.hash}"; if times_told(s, key) == 0 { note(mut s, "${t.name}: could not remove ${h.name}: ${e.why}"); tell(mut s, key) } }
+            } else {
                 let key = "due ${h.hash}"
                 if times_told(s, key) == 0 { record(mut s, t.name, as_item(h), "due", "$why; removing is off", "rule", now_s()); tell(mut s, key) }
             }
@@ -196,27 +202,28 @@ priv fn clean(c: Config, mut s: State, held: Vec<Held>, sid: str)
 
 /// Slows transfusarr's uploads when the plan's limit comes near, and lets go afterwards.
 /// Without fresh numbers nothing changes.
-priv fn steer(c: Config, mut s: State, u: Option<Usage>, uploaded: u64, held: Vec<Held>, sid: str)
+priv fn steer(c: Config, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
-    let .Some(x) = u else { return }
-    if now_s() > x.at + c.limits.stale_min * 60 { return }
-    match brake(c.limits, uploaded, s.braked) {
-        .Some(rate) => {
-            let each = share(rate, held.len())
-            let off: Vec<str> = []
-            for h in held { if is_off(h.up_limit, each) { off.push(h.hash.clone()) } }
-            limit_upload(c.qbit, sid, off, each)?
-            if !s.braked { s.braked = true; note(mut s, "upload brake on: ${gb(uploaded)} of ${c.limits.cap_30d_gb} GB used") }
-        },
-        .None => {
-            if !s.braked { return }
-            let on: Vec<str> = []
-            for h in held { if h.up_limit > 0 { on.push(h.hash.clone()) } }
-            limit_upload(c.qbit, sid, on, 0)?
-            s.braked = false
-            note(mut s, "upload brake off: ${gb(uploaded)} used")
-        },
+    let fresh = false
+    let all = true
+    for l in n.links {
+        if l.ok && l.got is .Some(x) && now_s() <= x.at + c.limits.stale_min * 60 { fresh = true } else { all = false }
     }
+    if !fresh { return }
+    let rate = brake(c.limits, n.uploaded, s.braked)
+    // Letting go needs every client's numbers: a missing one makes the total look small.
+    if rate is .None && (!s.braked || !all) { return }
+    let each = if rate is .Some(r) { share(r, n.held.len()) } else { 0 }
+    for l in n.links {
+        if !l.ok { continue }
+        let (q, _) = link_named(c, l.name, n)?
+        let want = if each == 0 { 0 } else { step_of(q.kind, each) }
+        let due: Vec<str> = []
+        for h in l.held { if if want == 0 { h.up_limit > 0 } else { is_off(h.up_limit, want) } { due.push(h.hash.clone()) } }
+        client_slow(q, l.sid, due, want)?
+    }
+    if rate is .Some(_) && !s.braked { s.braked = true; note(mut s, "upload brake on: ${gb(n.uploaded)} of ${c.limits.cap_30d_gb} GB used") }
+    if rate is .None { s.braked = false; note(mut s, "upload brake off: ${gb(n.uploaded)} used") }
 }
 
 priv fn find_tracker(c: Config, name: str) -> Tracker fails { Oops } {
@@ -225,7 +232,7 @@ priv fn find_tracker(c: Config, name: str) -> Tracker fails { Oops } {
 }
 
 /// One button from the page. The user's word replaces the filter and the switches, not the disk and upload limits.
-priv fn obey(c: Config, cmd: Cmd, mut s: State, u: Option<Usage>, held: Vec<Held>, sid: str)
+priv fn obey(c: Config, cmd: Cmd, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
     match cmd {
         .Keep { hash, on } => {
@@ -233,7 +240,8 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, u: Option<Usage>, held: Vec<Held
             if on { s.keep.push(hash.clone()) }
         },
         .Drop { hash } => {
-            for h in held { if h.hash == hash { drop_torrent(c, mut s, h, sid, "removed by you", "you")?; return } }
+            for h in n.held { if h.hash == hash { drop_torrent(c, mut s, h, n, "removed by you", "you")?; return } }
+            for l in n.links { if !l.ok { fail Oops { why: "${l.name}: ${l.problem}" } } }
             fail Oops { why: "that torrent is no longer there" }
         },
         .Grab { tracker, id } => {
@@ -242,14 +250,15 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, u: Option<Usage>, held: Vec<Held
             let i = release(t, id)?
             if i.id != id || !i.link.starts_with("${home(t)}/") { fail Oops { why: "the tracker returned another release" } }
             let now = now_s()
-            if has_room(u, c.limits, pending(s, held, now), i.size, now) is .No { why } { fail Oops { why: why } }
-            add(c.qbit, sid, torrent_file(i)?, t.name)?
+            let (q, k) = link_for(c, t, n)?
+            if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } { fail Oops { why: why } }
+            client_add(q, n.links[k].sid, torrent_file(i)?, t.name)?
             record(mut s, t.name, i, "grabbed", "chosen by you", "you", now)
             if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
             s.grabs.push(Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
             save(s)?
         },
-        .TestClient { form: _ } | .TestTracker { name: _, form: _ } => {},
+        .TestClient { name: _, form: _ } | .TestTracker { name: _, form: _ } => {},
     }
 }
 
@@ -259,7 +268,7 @@ priv fn show_result(hub: std.sync.Shared<std.sync.Mutex<Live>>, text: str) needs
 }
 
 /// Connection tests: tries what was typed and saves it only if it works. A login qBittorrent already refused is not tried again.
-priv fn try_out(cmd: Cmd, mut refused: str) -> str needs { http.Client, std.sys.Fs } {
+priv fn try_out(cmd: Cmd, mut refused: Vec<str>) -> str needs { http.Client, std.sys.Fs } {
     match cmd {
         .TestTracker { name, form } => {
             let adds = name.is_empty()
@@ -284,26 +293,157 @@ priv fn try_out(cmd: Cmd, mut refused: str) -> str needs { http.Client, std.sys.
             }
             match r { .Ok(n) => "$what works: $n releases listed. Saved.$more", .Err(e) => "$what failed: ${e.why}. Nothing was saved." }
         },
-        .TestClient { form } => {
+        .TestClient { name, form } => {
+            let adds = name.is_empty()
+            let what = if adds { "The new downloader" } else { name.clone() }
             let r: Result<u64, Oops> = try {
                 let c = load_config()?
-                let _ = apply(mut c, 12, "", form)?
+                let _ = apply(mut c, if adds { 35 } else { 12 }, name, form)?
+                if adds { what = c.clients[c.clients.len() - 1].name.clone() }
                 if check_config(c) is .Some(why) { fail Oops { why: why } }
-                if c.qbit.pass.is_empty() { fail Oops { why: "the password is not set" } }
-                if who(c) == refused { fail Oops { why: "it already refused this login" } }
-                let sid: Result<str, Oops> = try login(c.qbit)
-                if sid is .Err(e) && e.why == LOGIN_REFUSED { refused = who(c) }
-                let n = held(c.qbit, sid?)?.len()
+                let q = client_named(c, what)?
+                if needs_pass(q) { fail Oops { why: "the password is not set" } }
+                // It bans an address after a few failures.
+                if q.kind == "qbittorrent" && refused.contains(who(q)) { fail Oops { why: "it already refused this login" } }
+                let sid: Result<str, Oops> = try client_login(q)
+                if sid is .Err(e) && e.why == LOGIN_REFUSED && !refused.contains(who(q)) { refused.push(who(q)) }
+                let n = client_list(q, sid?)?.len()
+                refused.retain({ x => x != who(q) })
                 save_config(c)?
                 n
             }
-            match r { .Ok(n) => "qBittorrent works: $n torrents from transfusarr. Saved.", .Err(e) => "qBittorrent failed: ${e.why}. Nothing was saved." }
+            match r { .Ok(n) => "$what works: $n torrents from transfusarr. Saved.", .Err(e) => "$what failed: ${e.why}. Nothing was saved." }
         },
         _ => "",
     }
 }
 
-priv fn who(c: Config) -> str { "${c.qbit.url} ${c.qbit.user} ${c.qbit.pass}" }
+priv fn who(q: Client) -> str { "${q.kind} ${q.url} ${q.user} ${q.pass}" }
+
+/// Transmission can run without a login; the others cannot.
+pub fn needs_pass(q: Client) -> bool { q.kind != "transmission" && q.pass.is_empty() }
+
+priv fn client_named(c: Config, name: str) -> Client fails { Oops } {
+    for x in c.clients { if x.name == name { return x.clone() } }
+    fail Oops { why: "no such downloader" }
+}
+
+/// One client's connection, kept between rounds.
+pub struct Link {
+    pub name: str
+    pub who: str = ""
+    pub sid: str = ""
+    pub ok: bool = false
+    pub ok_at: u64 = 0
+    pub problem: str = ""
+    /// Failures in a row, and when to try again: a dead client must not slow down the others.
+    pub fails_n: u64 = 0
+    pub again_at: u64 = 0
+    pub usage_next: u64 = 0
+    /// Its own numbers; `upload` is only filled in by `usage_of`.
+    pub got: Option<Usage> = .None
+    pub panel: bool = false
+    pub meter: Meter = Meter {}
+    pub held: Vec<Held> = []
+}
+
+/// All clients in this round: their links, their torrents together, and the 30-day upload.
+pub struct Net {
+    pub links: Vec<Link> = []
+    pub held: Vec<Held> = []
+    pub uploaded: u64 = 0
+}
+
+/// A link's numbers for a decision: its own disk, but everybody's upload.
+priv fn usage_of(n: Net, k: u64) -> Option<Usage> {
+    if n.links[k].got is .Some(x) { .Some(Usage { upload: n.uploaded, ..x }) } else { .None }
+}
+
+/// The client and its place in the net, if it answers.
+priv fn link_named(c: Config, name: str, n: Net) -> (Client, u64) fails { Oops } {
+    let q = client_named(c, name)?
+    for k in 0..n.links.len() {
+        if n.links[k].name != name { continue }
+        if !n.links[k].ok { fail Oops { why: "$name: ${n.links[k].problem}" } }
+        return (q, k)
+    }
+    fail Oops { why: "$name: not connected yet" }
+}
+
+priv fn link_for(c: Config, t: Tracker, n: Net) -> (Client, u64) fails { Oops } {
+    let .Some(q) = client_of(c, t) else { fail Oops { why: "no downloader is set up (Settings)" } }
+    link_named(c, q.name, n)?
+}
+
+/// Signs in where needed, then reads one client's torrents and numbers.
+priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, now: u64, hurry: bool)
+    needs { http.Client, std.sys.Clock, std.sys.Process } fails { Oops } {
+    if needs_pass(q) { fail Oops { why: "the password is not set (Settings)" } }
+    if refused.contains(who(q)) { fail Oops { why: "it refused the login; correct it in Settings" } }
+    // A session can run out: then sign in once more, in the same round.
+    let known = !l.sid.is_empty()
+    let got: Result<Vec<Held>, Oops> = if known { try client_list(q, l.sid) } else { .Err(Oops { why: "" }) }
+    if got is .Err(_) {
+        l.sid = ""
+        let sid: Result<str, Oops> = try client_login(q)
+        match sid {
+            .Ok(v) => { l.sid = v },
+            .Err(e) => {
+                if e.why == LOGIN_REFUSED { refused.push(who(q)); fail Oops { why: "it refused the login; correct it in Settings" } }
+                fail Oops { why: e.why.clone() }
+            },
+        }
+        got = try client_list(q, l.sid)
+    }
+    l.held = got?
+    if now >= l.usage_next || l.got is .None {
+        if q.usage_ssh.is_empty() {
+            let (free, all_time) = client_numbers(q, l.sid)?
+            let _ = add_upload(mut s, "${q.name} ${q.url}", all_time, now / 86_400)
+            l.got = .Some(Usage { at: now, used: 0, quota: free, upload: all_time })
+            l.usage_next = now + 60
+        } else if l.got is .None || !hurry {
+            l.usage_next = now + 120
+            l.got = .Some(seedbox_usage(q.usage_ssh, now)?)
+        }
+    }
+    l.panel = !q.usage_ssh.is_empty()
+    if l.got is .Some(x) { count(mut l.meter, x.upload, l.held) }
+}
+
+/// Brings all links up to date. Returns the first trouble, "" when all is well.
+priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, now: u64, hurry: bool) -> str
+    needs { http.Client, std.sys.Clock, std.sys.Process } {
+    n.links.retain({ l => (try client_named(c, l.name)) is .Ok(_) })
+    let trouble = ""
+    n.held = []
+    n.uploaded = 0
+    for q in c.clients {
+        let k = n.links.len()
+        for i in 0..n.links.len() { if n.links[i].name == q.name { k = i } }
+        if k == n.links.len() { n.links.push(Link { name: q.name.clone() }) }
+        if n.links[k].who != who(q) { n.links[k] = Link { name: q.name.clone(), who: who(q) } }
+        if n.links[k].ok || now >= n.links[k].again_at {
+            let r: Result<(), Oops> = try refresh(q, mut n.links[k], mut s, mut refused, now, hurry)
+            match r {
+                .Ok(_) => { n.links[k].ok = true; n.links[k].ok_at = now; n.links[k].problem = ""; n.links[k].fails_n = 0 },
+                .Err(e) => {
+                    n.links[k].ok = false
+                    n.links[k].sid = ""
+                    n.links[k].held = []
+                    n.links[k].problem = e.why.clone()
+                    n.links[k].fails_n += 1
+                    n.links[k].again_at = now + std.num.min<u64>(10 * n.links[k].fails_n, 60)
+                },
+            }
+        }
+        if !n.links[k].ok && trouble.is_empty() { trouble = "${q.name}: ${n.links[k].problem}" }
+        for h in n.links[k].held { n.held.push(h.clone()) }
+        n.uploaded += n.links[k].meter.extra + if n.links[k].panel { n.links[k].meter.panel } else { 0 }
+    }
+    n.uploaded += month(s)
+    trouble
+}
 
 /// A tracker's trouble, kept until its next check so that reports do not flicker.
 priv struct Issue { name: str, why: str, times: u64 }
@@ -316,25 +456,19 @@ priv fn settle(mut v: Vec<Issue>, name: str, why: str) {
 }
 
 priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
-    // As the seedbox reported it, and with the meter added.
-    let reported: Option<Usage> = .None
-    let usage: Option<Usage> = .None
-    let usage_next: u64 = 0
-    let meter = Meter {}
+    let net = Net {}
     let polled: Vec<(str, u64)> = []
     // Trackers with an announce that only a look at their list can explain.
     let nudged: Vec<str> = []
     let issues: Vec<Issue> = []
     let last_problem = ""
-    let sid = ""
-    // The login qBittorrent refused. It bans an address after a few failures, so never retry the same one.
-    let refused = ""
+    // Logins a client refused. qBittorrent bans an address after a few failures, so never retry the same one.
+    let refused: Vec<str> = []
     let started = now_s()
     while true {
-        let held_now: Vec<Held> = []
         let problem = ""
         let ready = true
-        let cfg = Config { qbit: Qbit {}, limits: Limits {} }
+        let cfg = Config { limits: Limits {} }
         let (inbox, todo, room, room_ok, lines) = std.sync.Shared.with_mutex(hub, { mut l =>
             let got = (l.inbox.clone(), l.todo.clone(), l.room.clone(), l.room_ok, l.irc.clone())
             l.inbox = []
@@ -344,64 +478,46 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         let obeyed = false
         let round: Result<(), Oops> = try {
             cfg = load_config()?
-            for d in todo { if d is .TestClient { form: _ } || d is .TestTracker { name: _, form: _ } { show_result(hub, try_out(d, mut refused)) } }
+            for d in todo { if d is .TestClient { name: _, form: _ } || d is .TestTracker { name: _, form: _ } { show_result(hub, try_out(d, mut refused)) } }
             if !todo.is_empty() { cfg = load_config()? }
             let now = now_s()
-            // Announces go first, so fresh numbers are fetched before only when there are none at all.
-            if !cfg.usage_ssh.is_empty() && now >= usage_next && (reported is .None || inbox.is_empty()) {
-                usage_next = now + 120
-                let got: Result<Usage, Oops> = try seedbox_usage(cfg.usage_ssh, now)
-                match got { .Ok(x) => { reported = .Some(x); settle(mut issues, "seedbox", "") }, .Err(e) => settle(mut issues, "seedbox", e.why) }
-            }
-            if cfg.qbit.pass.is_empty() { ready = cfg.grab || cfg.remove; fail Oops { why: "the qBittorrent password is not set (Settings)" } }
-            if who(cfg) == refused { fail Oops { why: "qBittorrent refused the login; correct it in Settings" } }
-            if sid.is_empty() {
-                let got: Result<str, Oops> = try login(cfg.qbit)
-                match got {
-                    .Ok(v) => { sid = v },
-                    .Err(e) => {
-                        if e.why == LOGIN_REFUSED { refused = who(cfg) }
-                        fail Oops { why: e.why.clone() }
-                    },
-                }
-            }
-            let listed: Result<Vec<Held>, Oops> = try held(cfg.qbit, sid)
-            match listed {
-                .Ok(v) => { held_now = v },
-                .Err(e) => { sid = ""; fail Oops { why: e.why.clone() } },
-            }
-            if cfg.usage_ssh.is_empty() && now >= usage_next {
-                usage_next = now + 60
-                let (free, all_time) = client_numbers(cfg.qbit, sid)?
-                reported = .Some(Usage { at: now, used: 0, quota: free, upload: add_upload(mut s, all_time, now / 86_400) })
-            }
-            if reported is .Some(x) {
-                count(mut meter, x.upload, held_now)
-                // Decisions use the metered figure, which is never lower than the seedbox's own.
-                usage = .Some(Usage { upload: total(meter), ..x })
-            }
-            s.watch = watch(s.watch, held_now, now)
+            if cfg.clients.is_empty() { ready = cfg.grab || cfg.remove; net = Net {}; fail Oops { why: "no downloader is set up (Settings)" } }
+            // Announces go first, so the slow seedbox report waits for them.
+            problem = gather(cfg, mut net, mut s, mut refused, now, !inbox.is_empty())
+            let all_ok = problem.is_empty()
+            let before = s.watch.clone()
+            s.watch = watch(before, net.held, now)
+            // A client that does not answer keeps its clocks.
+            if !all_ok { for w in before { let gone = true; for h in net.held { if h.hash == w.hash { gone = false } }; if gone { s.watch.push(w.clone()) } } }
             obeyed = true
             for d in todo {
-                let r: Result<(), Oops> = try obey(cfg, d, mut s, usage, held_now, sid)
+                let r: Result<(), Oops> = try obey(cfg, d, mut s, net)
                 match r {
                     .Err(e) => { note(mut s, "your request failed: ${e.why}"); show_result(hub, "Not done: ${e.why}.") },
                     .Ok(_) => if d is .Drop || d is .Grab { show_result(hub, "Done.") },
                 }
             }
             for a in inbox {
-                if a.id.is_empty() {
+                let waits = a.id.is_empty()
+                for t in cfg.trackers {
+                    // Its client does not answer: look at the list once it does.
+                    if t.name == a.tracker && t.enabled { let k: Result<(Client, u64), Oops> = try link_for(cfg, t, net); if k is .Err(_) { waits = true } }
+                }
+                if waits {
                     // The announce named no release we can ask for: look at the tracker's list instead.
                     if !nudged.contains(a.tracker) { nudged.push(a.tracker.clone()) }
                     continue
                 }
-                let r: Result<(), Oops> = try hear(cfg, a, mut s, usage, held_now, sid)
+                let r: Result<(), Oops> = try hear(cfg, a, mut s, net)
                 if r is .Err(e) { note(mut s, "${a.tracker}: announce of ${if a.name.is_empty() { a.id.clone() } else { a.name.clone() }}: ${e.why}") }
             }
-            steer(cfg, mut s, usage, total(meter), held_now, sid)?
-            clean(cfg, mut s, held_now, sid)?
+            let steered: Result<(), Oops> = try steer(cfg, mut s, net)
+            if steered is .Err(e) && problem.is_empty() { problem = "upload limits: ${e.why}" }
+            clean(cfg, mut s, net)?
             for t in cfg.trackers {
                 if !t.enabled { settle(mut issues, t.name, ""); continue }
+                let link: Result<(Client, u64), Oops> = try link_for(cfg, t, net)
+                if link is .Err(_) { continue }
                 let due = true
                 for i in 0..polled.len() { if polled[i].0 == t.name { due = now >= polled[i].1 + if nudged.contains(t.name) { 15 } else { t.poll_s } } }
                 if !due { continue }
@@ -409,13 +525,13 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
                 polled.push((t.name.clone(), now))
                 nudged.retain({ n => n != t.name })
                 // One tracker being down must not stop the others.
-                let r: Result<(), Oops> = try poll(cfg, t, mut s, usage, held_now, sid)
+                let r: Result<(), Oops> = try poll(cfg, t, mut s, net)
                 match r { .Ok(_) => settle(mut issues, t.name, ""), .Err(e) => settle(mut issues, t.name, e.why) }
             }
         }
         if round is .Err(e) { problem = e.why.clone() }
         if !obeyed {
-            for d in todo { if !(d is .TestClient { form: _ }) && !(d is .TestTracker { name: _, form: _ }) { show_result(hub, "Not done: $problem."); note(mut s, "your request was not done: $problem"); break } }
+            for d in todo { if !(d is .TestClient { name: _, form: _ }) && !(d is .TestTracker { name: _, form: _ }) { show_result(hub, "Not done: $problem."); note(mut s, "your request was not done: $problem"); break } }
         }
         let shown = problem.clone()
         for x in issues { if shown.is_empty() { shown = "${x.name}: ${x.why}" } }
@@ -438,24 +554,27 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             if t > ok + 900 { lasting.push("${x.name}: no IRC announces: ${if why.is_empty() { "not connected" } else { why.clone() }}") }
         }
         let stuck: u64 = 0
-        for h in held_now { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
+        for h in net.held { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
         let report = health(Facts {
             ready: ready, problem: problem.clone(), issues: lasting,
             room: if cfg.matrix.enabled { room } else { "off" },
             room_idle_s: t - std.num.min<u64>(t, std.num.max<u64>(room_ok, started)),
-            stuck: stuck, braked: s.braked, uploaded: total(meter), cap_gb: cfg.limits.cap_30d_gb, torrents: held_now.len(),
+            stuck: stuck, braked: s.braked, uploaded: net.uploaded, cap_gb: cfg.limits.cap_30d_gb, torrents: net.held.len(),
         }, t)
         std.sys.Fs.write_atomic(HEALTH, std.json.encode(report)) catch { _ => {} }
         std.sync.Shared.with_mutex(hub, { mut l =>
             l.at = t
             l.problem = shown.clone()
-            if obeyed { l.client_at = t }
-            l.client_problem = if obeyed { "" } else { problem.clone() }
+            l.clients = []
+            l.uploaded = .None
+            for x in net.links {
+                l.clients.push(ClientNow { name: x.name.clone(), at: x.ok_at, problem: x.problem.clone(), usage: x.got })
+                if x.got is .Some(_) { l.uploaded = .Some(net.uploaded) }
+            }
             l.polled = polled.clone()
             l.issues = []
             for x in issues { l.issues.push((x.name.clone(), x.why.clone())) }
-            l.usage = if usage is .Some { usage } else { reported }
-            l.held = held_now.clone()
+            l.held = net.held.clone()
             l.state = s.clone()
         })
         for _ in 0..40 {

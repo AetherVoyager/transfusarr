@@ -25,7 +25,7 @@ test "the brake starts at the limit and spreads the rest over a week" {
     assert transfusarr.brake(l, 219 * g, true) is .None
     assert transfusarr.brake(l, 245 * g, true) == .Some(0)
     assert transfusarr.brake(l, 400 * g, true) == .Some(0)
-    // 0 would mean "unlimited" to qBittorrent.
+    // 0 would mean "unlimited" to a client.
     assert transfusarr.share(0, 5) == 256 && transfusarr.share(10_000, 0) == 10_000 && transfusarr.share(10_000, 4) == 2500
     assert transfusarr.is_off(0, 256) && !transfusarr.is_off(256, 256) && !transfusarr.is_off(110, 100) && transfusarr.is_off(200, 100)
 }

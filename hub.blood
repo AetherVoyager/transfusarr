@@ -8,10 +8,19 @@ pub enum Cmd {
     Keep { hash: str, on: bool }
     Drop { hash: str }
     Grab { tracker: str, id: str }
-    /// Tries what was typed and saves it only if it works.
-    TestClient { form: Vec<(str, str)> }
+    /// Tries what was typed and saves it only if it works. Without a name the form adds a new client.
+    TestClient { name: str, form: Vec<(str, str)> }
     /// Without a name the form adds a new tracker.
     TestTracker { name: str, form: Vec<(str, str)> }
+}
+
+/// How a client is doing, for the page.
+pub struct ClientNow {
+    pub name: str
+    /// When it last answered, and what is wrong with it now.
+    pub at: u64 = 0
+    pub problem: str = ""
+    pub usage: Option<Usage> = .None
 }
 
 pub struct Live {
@@ -35,13 +44,12 @@ pub struct Live {
     pub want_signout: bool = false
     pub at: u64 = 0
     pub problem: str = ""
-    /// When qBittorrent last answered, and what is wrong with it now.
-    pub client_at: u64 = 0
-    pub client_problem: str = ""
+    pub clients: Vec<ClientNow> = []
     /// Each tracker's last look at its list, and its trouble.
     pub polled: Vec<(str, u64)> = []
     pub issues: Vec<(str, str)> = []
-    pub usage: Option<Usage> = .None
+    /// Uploaded in the last 30 days by all clients together; None until the first numbers arrive.
+    pub uploaded: Option<u64> = .None
     pub held: Vec<Held> = []
     pub state: State = State {}
 }
@@ -52,15 +60,44 @@ pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n
 
 pub fn nap(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
 
+/// Short names end up in labels, addresses and file names.
+priv fn is_short_name(s: str) -> bool {
+    let b: [u8] = s
+    for x in b { if !((x >= 'a' && x <= 'z') || (x >= '0' && x <= '9') || x == '-') { return false } }
+    b.len > 0
+}
+
+/// The client that gets this tracker's torrents.
+pub fn client_of(c: Config, t: Tracker) -> Option<Client> {
+    for x in c.clients { if t.client.is_empty() || x.name == t.client { return .Some(x.clone()) } }
+    .None
+}
+
+/// Settings from before there could be several clients.
+pub fn carry_over(mut c: Config) {
+    if !c.clients.is_empty() || c.qbit.url.is_empty() || c.qbit.pass.is_empty() { return }
+    c.clients.push(Client { name: "qbittorrent", url: c.qbit.url.clone(), user: c.qbit.user.clone(), pass: c.qbit.pass.clone(), usage_ssh: c.usage_ssh.clone() })
+    c.qbit = Qbit {}
+    c.usage_ssh = ""
+}
+
 /// Refuses settings that could misbehave, before anything acts on them.
 pub fn check_config(c: Config) -> Option<str> {
+    let boxes: Vec<str> = []
+    for x in c.clients {
+        if !is_short_name(x.name) { return .Some("downloader name ${x.name}: use a-z, 0-9 and - only") }
+        if boxes.contains(x.name) { return .Some("there is already a downloader called ${x.name}") }
+        boxes.push(x.name.clone())
+        if x.kind != "qbittorrent" && x.kind != "transmission" && x.kind != "deluge" { return .Some("${x.name}: unknown kind of downloader") }
+        if !is_near_url(x.url) { return .Some("${x.name}: use https://, or http:// with an address in your own network") }
+    }
     let names: Vec<str> = []
     for t in c.trackers {
         if t.name.is_empty() || t.name == "transfusarr" { return .Some("a tracker has no usable name") }
-        let b: [u8] = t.name
-        for x in b { if !((x >= 'a' && x <= 'z') || (x >= '0' && x <= '9') || x == '-') { return .Some("tracker name ${t.name}: use a-z, 0-9 and - only") } }
+        if !is_short_name(t.name) { return .Some("tracker name ${t.name}: use a-z, 0-9 and - only") }
         if names.contains(t.name) { return .Some("tracker ${t.name} is listed twice") }
         names.push(t.name.clone())
+        if !t.client.is_empty() && client_of(c, t) is .None { return .Some("${t.name}: its downloader ${t.client} is not in the settings") }
         if t.irc.enabled { if bad_irc(t.irc) is .Some(why) { return .Some("${t.name}: $why") } }
         if !t.enabled { continue }
         if bad_address(t) is .Some(why) { return .Some("${t.name}: $why") }
@@ -81,9 +118,10 @@ pub fn check_config(c: Config) -> Option<str> {
 /// The settings; a first start has none yet and gets the defaults.
 pub fn load_config() -> Config needs { std.sys.Fs } fails { Oops } {
     let known = std.sys.Fs.exists(CONFIG) catch { _ => fail Oops { why: "cannot look for $CONFIG" } }
-    if !known { return Config { qbit: Qbit {}, limits: Limits {} } }
+    if !known { return Config { limits: Limits {} } }
     let text = std.sys.Fs.read_text(CONFIG) catch { _ => fail Oops { why: "cannot read $CONFIG" } }
     let c = std.json.decode<Config>(text) catch { _ => fail Oops { why: "$CONFIG is not valid" } }
+    carry_over(mut c)
     if check_config(c) is .Some(why) { fail Oops { why: why } }
     c
 }
