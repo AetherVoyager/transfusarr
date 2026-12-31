@@ -10,4 +10,6 @@
 
 **Tracker list**: addresses and seeding days were looked up in the public indexer definitions of [Prowlarr](https://github.com/Prowlarr/Indexers). No files were copied.
 
-**OpenSSL**, Apache License 2.0, linked for HTTPS and password hashing.
+**[AWS-LC](https://github.com/aws/aws-lc)** by Amazon, built into the program for HTTPS and password hashing. It contains code from BoringSSL and OpenSSL: see `assets/aws-lc-LICENSE.txt`.
+
+**[Argon2](https://github.com/P-H-C/phc-winner-argon2)** reference code by Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson and Samuel Neves, CC0 1.0 or Apache License 2.0. It comes with Blood's cryptography package; Transfusarr does not use it.

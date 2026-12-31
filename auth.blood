@@ -1,5 +1,5 @@
 /// The login: one account, chosen on first start with a code from the log.
-/// Passwords are hashed by OpenSSL (PBKDF2-HMAC-SHA256), not by Blood's own unaudited code.
+/// Passwords are hashed by AWS-LC (PBKDF2-HMAC-SHA256), not by Blood's own unaudited code.
 /// Session cookies hold 32 random bytes; only their SHA-256 is saved.
 namespace transfusarr
 

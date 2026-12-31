@@ -1,7 +1,7 @@
 namespace transfusarr.auth_tests
 
 test "password hash matches the published PBKDF2-SHA256 vector" {
-    provide { crypto.openssl.Sys, crypto.openssl.Live } {
+    provide { crypto.awslc.Sys, crypto.awslc.Live } {
         assert transfusarr.hash_password("password", "salt", 4096)? == "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
         assert transfusarr.hash_password("Password", "salt", 1)? != transfusarr.hash_password("password", "salt", 1)?
     }

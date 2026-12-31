@@ -64,7 +64,7 @@ The log shows a **setup code**. Open http://127.0.0.1:7475, enter the code and c
 
 ### From source (Linux)
 
-You need [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), `clang`, `lld` and the OpenSSL headers (`libssl-dev`).
+You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), `clang` and `lld`.
 
 ```sh
 blood test && blood build --release
@@ -97,7 +97,7 @@ A download stuck for 72 hours with less than 5% fetched is also removed. **Keep*
 ## Security
 
 - There is one account. Nobody can create it without the setup code from the log.
-- Passwords are hashed with PBKDF2-HMAC-SHA256 (600,000 rounds). That and HTTPS to other servers use OpenSSL, because Blood's own cryptography is not audited yet.
+- Passwords are hashed with PBKDF2-HMAC-SHA256 (600,000 rounds). That and HTTPS to other servers use AWS-LC, Amazon's cryptography library, through Blood's own bindings. Those bindings have not been audited.
 - After five wrong tries, signing in pauses for 30 seconds or longer.
 - Saved passwords and tokens are never sent back to the browser. They are stored unencrypted in `config.json`, readable only by Transfusarr's user.
 - Transfusarr speaks plain HTTP and listens on this machine only. To reach it from elsewhere, use a VPN or a reverse proxy with HTTPS.

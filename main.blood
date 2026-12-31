@@ -497,7 +497,7 @@ priv shareable extern service Posix {
 }
 
 pub fn main() -> u8 {
-    provide { Posix, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.openssl.Sys, tls.openssl.Live, crypto.openssl.Sys, crypto.openssl.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { Posix, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         // Everything it writes holds secrets or habits: only its own user may read it.
         let _ = Posix.umask(0o077)
         let args = std.os.args()
