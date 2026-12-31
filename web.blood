@@ -39,7 +39,7 @@ pub fn split_words(s: str) -> Vec<str> {
 }
 
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
-pub const VERSION: str = "0.2.3"
+pub const VERSION: str = "0.2.4"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
