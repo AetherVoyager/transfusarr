@@ -1,6 +1,6 @@
 Package {
     name: "transfusarr"
-    version: "0.2.0"
+    version: "0.2.1"
     entry: "transfusarr.main"
     ffi: .Some { value: Ffi { symbols: ["umask"] } }
     deps: [
