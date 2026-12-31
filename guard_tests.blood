@@ -47,13 +47,15 @@ test "stuck means no progress, and only nearly empty ones are dropped" {
 }
 
 test "health for servmon" {
-    let ok = transfusarr.Facts { room: "listening", torrents: 3 }
+    let ok = transfusarr.Facts { torrents: 3 }
     assert transfusarr.health(ok, 5).level == 0
     assert transfusarr.health(transfusarr.Facts { ready: false, problem: "x" }, 5).level == 0
     assert transfusarr.health(transfusarr.Facts { problem: "login refused" }, 5).level == 2
-    assert transfusarr.health(transfusarr.Facts { room: "not signed in" }, 5).level == 1
-    assert transfusarr.health(transfusarr.Facts { room: "reconnecting", room_idle_s: 60 }, 5).level == 0
-    assert transfusarr.health(transfusarr.Facts { room: "reconnecting", room_idle_s: 1000 }, 5).level == 1
+    assert transfusarr.health(transfusarr.Facts { issues: ["x"] }, 5).level == 1
+    assert transfusarr.room_trouble("a", "not signed in", 0) is .Some(_)
+    assert transfusarr.room_trouble("a", "reconnecting", 60) is .None
+    assert transfusarr.room_trouble("a", "reconnecting", 1000) is .Some(_)
+    assert transfusarr.room_trouble("a", "listening", 1000) is .None
     assert transfusarr.health(transfusarr.Facts { braked: true, stuck: 2 }, 5).msg.contains("; 2 stuck")
     let h = transfusarr.health(ok, 1000)
     assert transfusarr.judge(h, 1500).0 == 0 && transfusarr.judge(h, 1601).0 == 2
