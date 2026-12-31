@@ -4,8 +4,8 @@
 @font-face{font-family:Anton;src:url(anton.woff2) format("woff2");font-display:swap}
 :root{color-scheme:dark;--ground:#0a0a0a;--raise:#151413;--line:#2b2928;--text:#ececec;--dim:#9b9794;--red:#dc1f3a;--red-text:#ff5c70;--clot:#5e0f1c;--ok:#8fd19e;--warn:#e9b44c;--mono:"Open Mono","IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;--cond:"Open Mono Cond",var(--mono);--out:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(60rem 30rem at -10% -12rem,#2a0810 0,transparent 70%) no-repeat var(--ground);color:var(--text);font:15px/1.6 var(--mono)}
-.wrap{max-width:76rem;margin:0 auto;padding:0 clamp(1rem,4vw,3rem)}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;background:radial-gradient(60rem 30rem at -10% -12rem,#2a0810 0,transparent 70%) no-repeat var(--ground);color:var(--text);font:15px/1.6 var(--mono)}
+.wrap{width:100%;max-width:76rem;margin:0 auto;padding:0 clamp(1rem,4vw,3rem)}
 a{color:var(--red-text);text-underline-offset:.2em}
 :focus-visible{outline:2px solid var(--text);outline-offset:3px}
 svg.i{width:1.15em;height:1.15em;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}
@@ -27,7 +27,7 @@ nav a::after,.tabs a::after{content:"";position:absolute;inset:auto 0 0;height:3
 nav a.on::after,.tabs a.on::after{transform:none}
 nav a:not(.on):hover::after,.tabs a:not(.on):hover::after{transform:scaleX(.35)}
 .tabs{display:flex;gap:1.5rem;overflow-x:auto;scrollbar-width:none;margin-bottom:1.6rem;border-bottom:1px solid var(--line)}
-footer{margin:4rem 0 2rem;color:var(--dim);font-size:.87rem}
+footer.wrap{margin-top:auto;padding-top:4rem;padding-bottom:2rem;color:var(--dim);font-size:.87rem}
 
 /* the vessel: fills as the month's upload is used */
 .pulse{display:grid;grid-template-columns:minmax(9rem,13rem) 1fr;gap:clamp(1.5rem,5vw,4.5rem);align-items:center;margin:2.4rem 0 2.8rem}
