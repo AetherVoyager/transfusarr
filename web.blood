@@ -234,8 +234,11 @@ priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let slowed = if l.state.braked { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "" }
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
     let h = "<div class='pulse'><div class='vessel' aria-hidden='true'><svg viewBox='0 0 200 256'><defs><clipPath id='drop'><path d='$DROP'/></clipPath></defs><path class='glass' d='$DROP'/><g clip-path='url(#drop)'><g class='level' data-flow='upload' style='--fill:$fill'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/></g></g></svg></div><div><p class='figure'>${gb(up)}</p><p class='lead'>$of</p>$slowed<dl class='facts'><dt>Disk</dt><dd>$disk</dd><dt>Announces</dt>"
-    let room = if l.room == "listening" { "<span class='ok'>listening</span>, last one ${ago(l.heard, now)}" } else { "<span class='warn'>${esc(l.room)}</span>" }
-    if l.irc.is_empty() || l.room != "off" { h.push("<dd>${if l.irc.is_empty() { "" } else { "Matrix: " }}$room</dd>") }
+    if l.irc.is_empty() && l.rooms.is_empty() { h.push("<dd><span class='warn'>off</span></dd>") }
+    for x in l.rooms {
+        let is = if x.state == "listening" { "<span class='ok'>listening</span>, last one ${ago(x.heard, now)}" } else { "<span class='warn'>${esc(x.state)}</span>" }
+        h.push("<dd>${esc(x.name)} on Matrix: $is</dd>")
+    }
     for x in l.irc {
         let is = if x.state == "listening" { "<span class='ok'>listening</span>, last one ${ago(x.heard, now)}" } else { "<span class='warn'>${esc(x.state)}</span>" }
         h.push("<dd>${esc(x.name)}: $is</dd>")
@@ -373,6 +376,35 @@ priv fn irc_form(t: Tracker, l: Live) -> str {
     h
 }
 
+/// One tracker's Matrix room. What we know of the tracker is filled in until something is saved.
+priv fn matrix_form(t: Tracker, l: Live) -> str {
+    let m = t.matrix.clone()
+    let n = esc(t.name)
+    let known = false
+    if m.room.is_empty() { if known_room(t.name) is .Some(k) { m = k.clone(); known = true } }
+    let now = RoomNow { name: t.name.clone(), state: if !t.matrix.enabled { "off" } else if t.enabled { "connecting" } else { "off, because the tracker is off" } }
+    if t.matrix.enabled { for x in l.rooms { if x.name == t.name { now = x.clone() } } }
+    let cls = if now.state == "listening" { "ok" } else if t.matrix.enabled { "warn" } else { "dim" }
+    let open = if known || !m.room.is_empty() { " open" } else { "" }
+    let h = "<details class='panel' id='matrix-$n'$open><summary><h2>$n on Matrix</h2><span class='$cls'>${esc(now.state)}</span></summary>"
+    if !now.problem.is_empty() { h.push("<p class='bad'>${esc(now.problem)}</p>") }
+    if !now.code.is_empty() {
+        h.push("<p>Open the sign-in page, check that it shows this code, and approve:</p><p class='code'>${esc(now.code)}</p><p><a class='btn' href='${esc(now.link)}' target='_blank' rel='noreferrer'>Open the sign-in page</a></p>")
+    }
+    if t.matrix.enabled { h.push("<p class='dim'>Heard ${now.count} since it connected.</p>") }
+    if known { h.push("<p class='dim'>The room is filled in as we know it.</p>") }
+    h.push("<form method='post' action='/settings/room/$n'><div class='fields'>")
+    h.push(input("Matrix server", "homeserver", "text", m.homeserver, "Starts with https://"))
+    h.push(input("Room", "room", "text", m.room, "Such as #announce:example.org"))
+    h.push(input("Announcer", "sender", "text", m.sender, "Such as @bot:example.org. Messages from anyone else are ignored"))
+    h.push(input("Label", "label", "text", m.label, "The word in [ ] that starts each announce"))
+    h.push("</div><p class='dim'>You approve Transfusarr in your own browser; it never sees your Matrix password.</p><div class='row'><button>Save room</button>")
+    if !t.matrix.enabled || now.state == "not signed in" { h.push("<button class='quiet' formaction='/settings/signin/$n'>Save, then connect</button>") }
+    if t.matrix.enabled { h.push("<button class='quiet' formaction='/settings/signout/$n'>Disconnect</button>") }
+    h.push("</div></form></details>")
+    h
+}
+
 /// A saved tracker: how it is doing, and its settings when opened.
 priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     let n = esc(t.name)
@@ -382,8 +414,8 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     for x in l.polled { if x.0 == t.name { at = x.1 } }
     let (state, cls) = if !t.enabled { ("off", "") } else if !trouble.is_empty() { ("trouble", " failed") } else if at == 0 { ("waiting", " waiting") } else { ("working", " listening") }
     let news = "list only"
-    if c.matrix.enabled && c.matrix.tracker == t.name { news = "Matrix ${l.room}" }
-    for x in l.irc { if x.name == t.name { news = "IRC ${x.state}" } }
+    for x in l.rooms { if x.name == t.name { news = "Matrix ${x.state}" } }
+    for x in l.irc { if x.name == t.name { news = if news == "list only" { "IRC ${x.state}" } else { "$news, IRC ${x.state}" } } }
     let days = if t.days == 0 { "<span class='warn'>seeding days not set</span>" } else if t.days == 1 { "<span>1 seeding day</span>" } else { "<span>${t.days} seeding days</span>" }
     let saved = if t.token.is_empty() { "<span class='warn'>no API key</span>" } else { "" }
     let h = "<details class='item' id='t-$n'><summary><span class='name'>$n</span><span class='stamp$cls'>$state</span><span class='meta'><span>${esc(home(t))}</span><span>${if t.kind == "torznab" { "Torznab feed" } else { "UNIT3D" }}</span>$days$saved"
@@ -407,7 +439,7 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     }
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
-    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter and IRC settings are deleted here. Its torrents stay in the downloader, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details></details>")
+    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter, IRC and Matrix settings are deleted here. Its torrents stay in the downloader, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details></details>")
     h
 }
 
@@ -471,25 +503,8 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
         },
         "announce" => {
             h.push("<p class='dim' style='margin-bottom:1.4rem'>Announces make grabs near instant. Without them Transfusarr checks each tracker's list every few minutes. Most trackers announce on IRC, a few on Matrix.</p>")
-            for t in c.trackers { h.push(irc_form(t, l)) }
-            h.push("<div class='panel'><h2>Matrix announce room</h2>")
-            let cls = if l.room == "listening" { "ok" } else { "warn" }
-            h.push("<p>Status: <span class='$cls'>${esc(l.room)}</span></p>")
-            if !l.room_problem.is_empty() { h.push("<p class='bad'>${esc(l.room_problem)}</p>") }
-            if !l.code.is_empty() {
-                h.push("<p>Open the sign-in page, check that it shows this code, and approve:</p><p class='code'>${esc(l.code)}</p><p><a class='btn' href='${esc(l.link)}' target='_blank' rel='noreferrer'>Open the sign-in page</a></p>")
-            } else if c.matrix.enabled && l.room != "not signed in" {
-                h.push("<form method='post' action='/settings/signout' style='margin-top:1rem'><button class='quiet'>Disconnect Matrix</button></form>")
-            } else {
-                h.push("<p class='dim'>You approve Transfusarr in your own browser; it never sees your Matrix password.</p><form method='post' action='/settings/signin' style='margin-top:1rem'><button>Connect Matrix</button></form>")
-            }
-            h.push("</div><form class='panel' method='post' action='/settings/room'><h2>Matrix room to listen in</h2><p class='dim'>Heard ${l.heard_count} since the last start.</p><div class='fields'>")
-            h.push(input("Matrix server", "homeserver", "text", c.matrix.homeserver, ""))
-            h.push(input("Room", "room", "text", c.matrix.room, ""))
-            h.push(input("Announcer", "sender", "text", c.matrix.sender, "Messages from anyone else are ignored"))
-            h.push(input("Label", "label", "text", c.matrix.label, "The word in [ ] that starts each announce"))
-            h.push(input("Tracker", "tracker", "text", c.matrix.tracker, "The short name of the tracker it belongs to"))
-            h.push("</div><button>Save room</button></form>")
+            for t in c.trackers { h.push(irc_form(t, l)); h.push(matrix_form(t, l)) }
+            if c.trackers.is_empty() { h.push("<p class='dim'>Add a tracker first.</p>") }
         },
         "client" => {
             if c.clients.is_empty() { h.push("<p class='dim' style='margin-bottom:1.6rem'>No downloader yet. Add your torrent client here.</p>") } else {
@@ -573,6 +588,18 @@ priv fn near_site(s: str) -> str fails { Oops } {
     url
 }
 
+/// Takes over the room that was typed. While connected it must stay complete and on the same server.
+priv fn take_room(mut c: Config, at: u64, f: Vec<(str, str)>) fails { Oops } {
+    let old = c.trackers[at].matrix.clone()
+    let m = Matrix { enabled: old.enabled, homeserver: site(get(f, "homeserver")), room: get(f, "room"), sender: get(f, "sender"), label: get(f, "label") }
+    if !m.homeserver.is_empty() && !is_safe_url(m.homeserver) { fail Oops { why: "the Matrix server must start with https://" } }
+    if old.enabled {
+        if m.homeserver != old.homeserver { fail Oops { why: "disconnect Matrix before changing its server" } }
+        if bad_room(m) is .Some(why) { fail Oops { why: why } }
+    }
+    c.trackers[at].matrix = m
+}
+
 /// Applies one form to the settings; the caller saves them. Returns the page to show next.
 pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fails { Oops } {
     match route {
@@ -653,7 +680,7 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
                 let found = false
                 for k in known() { if k.name == pick { found = true; t.name = k.name.clone(); t.url = k.url.clone(); t.days = k.days } }
                 if !found { fail Oops { why: "choose a tracker first" } }
-                if !c.matrix.enabled && c.matrix.room.is_empty() { if known_room(pick) is .Some(m) { c.matrix = m.clone() } }
+                if known_room(pick) is .Some(m) { t.matrix = m.clone() }
             }
             if bad_address(t) is .Some(why) { fail Oops { why: why } }
             t.token = get(f, "token")
@@ -663,22 +690,16 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             "/settings?tab=indexers&saved=1"
         },
         15 => {
-            let server = site(get(f, "homeserver"))
-            if !is_safe_url(server) { fail Oops { why: "the Matrix server must start with https://" } }
-            if c.matrix.enabled && server != c.matrix.homeserver { fail Oops { why: "disconnect Matrix before changing its server" } }
-            c.matrix.homeserver = server
-            c.matrix.room = get(f, "room")
-            c.matrix.sender = get(f, "sender")
-            c.matrix.label = get(f, "label")
-            c.matrix.tracker = get(f, "tracker")
+            let at = index_of(c, name)?
+            take_room(mut c, at, f)?
             "/settings?tab=announce&saved=1"
         },
         16 => {
-            let m = c.matrix.clone()
-            if m.homeserver.is_empty() || m.room.is_empty() || m.sender.is_empty() || m.label.is_empty() || m.tracker.is_empty() {
-                fail Oops { why: "first fill in and save all fields under Matrix room to listen in" }
-            }
-            c.matrix.enabled = true
+            let at = index_of(c, name)?
+            take_room(mut c, at, f)?
+            if bad_room(c.trackers[at].matrix) is .Some(why) { fail Oops { why: why } }
+            if !c.trackers[at].enabled { fail Oops { why: "switch the tracker on first, under Trackers" } }
+            c.trackers[at].matrix.enabled = true
             "/settings?tab=announce"
         },
         19 => {
@@ -704,7 +725,11 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             c.trackers[at].irc = i
             "/settings?tab=announce&saved=1"
         },
-        17 => { c.matrix.enabled = false; "/settings?tab=announce" },
+        17 => {
+            let at = index_of(c, name)?
+            c.trackers[at].matrix.enabled = false
+            "/settings?tab=announce"
+        },
         _ => fail Oops { why: "unknown form" },
     }
 }
@@ -769,10 +794,10 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Post, "/settings/tracker/{name}", 13)?
         b.add(.Post, "/settings/tracker/{name}/remove", 19)?
         b.add(.Post, "/settings/add", 25)?
-        b.add(.Post, "/settings/room", 15)?
+        b.add(.Post, "/settings/room/{name}", 15)?
         b.add(.Post, "/settings/irc/{name}", 18)?
-        b.add(.Post, "/settings/signin", 16)?
-        b.add(.Post, "/settings/signout", 17)?
+        b.add(.Post, "/settings/signin/{name}", 16)?
+        b.add(.Post, "/settings/signout/{name}", 17)?
         b.add(.Post, "/torrent/keep", 20)?
         b.add(.Post, "/torrent/remove", 21)?
         b.add(.Post, "/releases/grab", 22)?
@@ -875,8 +900,12 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
             }
             return match done {
                 .Ok(next) => {
-                    if id == 16 { std.sync.Shared.with_mutex(hub, { mut x => x.want_signin = true; x.room = "asking for a code"; x.room_problem = "" }) }
-                    if id == 17 { std.sync.Shared.with_mutex(hub, { mut x => x.want_signout = true; x.room = "off"; x.room_problem = "" }) }
+                    if id == 16 { std.sync.Shared.with_mutex(hub, { mut x => if !x.want_signin.contains(name) { x.want_signin.push(name.clone()) } }) }
+                    // Disconnected or removed: its listener ends, then its sign-in is deleted.
+                    if id == 17 || id == 19 { std.sync.Shared.with_mutex(hub, { mut x =>
+                        x.want_signin.retain({ n => n != name })
+                        if !x.leaving.contains(name) { x.leaving.push(name.clone()) }
+                    }) }
                     go(next)
                 },
                 .Err(e) => shell("Not saved", "Settings", 0, l, "${notice("bad", "Nothing was changed: ${esc(e.why)}.")}<p>Go back in your browser to correct it.</p>"),
@@ -912,9 +941,10 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
                     },
                     _ => {
                         let tab = get(query, "tab")
-                        let joining = false
+                        let joining = !l.want_signin.is_empty()
+                        for x in l.rooms { if x.state != "listening" && x.state != "not signed in" { joining = true } }
                         for x in l.irc { if x.state != "listening" { joining = true } }
-                        let waiting = (tab == "announce" && (joining || !l.code.is_empty() || l.room != "off")) || (get(query, "wait") == "1" && l.result == "Testing...")
+                        let waiting = (tab == "announce" && joining) || (get(query, "wait") == "1" && l.result == "Testing...")
                         shell("Settings", "Settings", if waiting { 3 } else if tab == "indexers" || tab == "client" { 10 } else { 0 }, l, "$saved${settings(c, l, tab, now)}")
                     },
                 },

@@ -93,12 +93,45 @@ pub fn tr_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { O
     tr_parse(tr_call(q, sid, "torrent-get", "{\"ids\":[$ids],\"fields\":[\"hashString\",\"labels\",\"name\",\"status\",\"error\",\"sizeWhenDone\",\"leftUntilDone\",\"uploadedEver\",\"secondsSeeding\",\"uploadLimit\",\"uploadLimited\",\"trackerStats\"]}")?)
 }
 
-pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
-    let v = tr_call(q, sid, "torrent-add", "{\"metainfo\":\"${std.enc.base64_str(file, .Standard)}\",\"paused\":false}")?
+/// Whose a torrent is: None when Transmission does not have it, "" when it is not ours.
+priv fn tr_owner(q: Client, sid: str, hash: str) -> Option<str> needs { http.Client } fails { Oops } {
+    let v = tr_call(q, sid, "torrent-get", "{\"ids\":[\"$hash\"],\"fields\":[\"hashString\",\"labels\"]}")?
+    let .Some(rows) = v.get_view("torrents") else { return .None }
+    if rows.len() == 0 { return .None }
+    let ours = tr_parse(v)
+    .Some(if ours.is_empty() { "" } else { ours[0].category.clone() })
+}
+
+priv const TR_HAS: str = "Transmission already has this torrent"
+
+/// Transmission 4 sets the label right away; 3.00 ignores it here.
+priv fn tr_put(q: Client, sid: str, file: [u8], tracker: str) -> str needs { http.Client } fails { Oops } {
+    let v = tr_call(q, sid, "torrent-add", "{\"metainfo\":\"${std.enc.base64_str(file, .Standard)}\",\"paused\":false,\"labels\":[\"${label_for(tracker)}\"]}")?
     // Somebody else's torrent must not become ours.
-    if v.get_view("torrent-duplicate") is .Some(_) { fail Oops { why: "Transmission already has this torrent" } }
+    if v.get_view("torrent-duplicate") is .Some(_) { fail Oops { why: TR_HAS.clone() } }
     let hash = if v.get_view("torrent-added") is .Some(t) { text_at(t, "hashString") } else { "" }
     if !is_hash(hash) { fail Oops { why: "Transmission did not take the torrent" } }
+    hash
+}
+
+pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+    let hash = info_hash(file)
+    if !hash.is_empty() {
+        if tr_owner(q, sid, hash)? is .Some(who) {
+            // Ours already: an earlier try got through, but its answer was lost.
+            if who == tracker { return }
+            fail Oops { why: TR_HAS.clone() }
+        }
+    }
+    let put: Result<str, Oops> = try tr_put(q, sid, file, tracker)
+    match put {
+        .Ok(h) => { hash = h },
+        .Err(e) => {
+            // It was not there before, so if it is now, this is the one just sent.
+            let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == TR_HAS { .Ok(.None) } else { try tr_owner(q, sid, hash) }
+            if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
+        },
+    }
     let marked: Result<(), Oops> = try { let _ = tr_call(q, sid, "torrent-set", "{\"ids\":[\"$hash\"],\"labels\":[\"${label_for(tracker)}\"]}")? }
     if marked is .Err(e) {
         // Without its label nobody would ever remove it.

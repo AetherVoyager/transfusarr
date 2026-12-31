@@ -56,7 +56,7 @@ pub fn one_line(body: str) -> str {
     out
 }
 
-pub fn parse_announce(m: Matrix, body: str, at_ms: u64) -> Option<Ann> {
+pub fn parse_announce(tracker: str, m: Matrix, body: str, at_ms: u64) -> Option<Ann> {
     let line = one_line(body)
     if !line.starts_with("[${m.label}] [NEW] ") { return .None }
     let .Some(name) = between(line, " has uploaded ", " grab it now!") else { return .None }
@@ -64,7 +64,7 @@ pub fn parse_announce(m: Matrix, body: str, at_ms: u64) -> Option<Ann> {
     let .Some(id) = between("$link]", "/torrents/", "]") else { return .None }
     if name.is_empty() || !is_number(id) { return .None }
     .Some(Ann {
-        tracker: m.tracker.clone(),
+        tracker: tracker.clone(),
         id: id,
         name: name,
         size: parse_size(between(line, "[Size: ", "]") ?? ""),

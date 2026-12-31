@@ -214,16 +214,23 @@ priv fn steer(c: Config, mut s: State, n: Net)
     // Letting go needs every client's numbers: a missing one makes the total look small.
     if rate is .None && (!s.braked || !all) { return }
     let each = if rate is .Some(r) { share(r, n.held.len()) } else { 0 }
+    // One client's trouble must not keep the brake off the others.
+    let failed = ""
     for l in n.links {
         if !l.ok { continue }
-        let (q, _) = link_named(c, l.name, n)?
-        let want = if each == 0 { 0 } else { step_of(q.kind, each) }
-        let due: Vec<str> = []
-        for h in l.held { if if want == 0 { h.up_limit > 0 } else { is_off(h.up_limit, want) } { due.push(h.hash.clone()) } }
-        client_slow(q, l.sid, due, want)?
+        let r: Result<(), Oops> = try {
+            let (q, _) = link_named(c, l.name, n)?
+            let want = if each == 0 { 0 } else { step_of(q.kind, each) }
+            let due: Vec<str> = []
+            for h in l.held { if if want == 0 { h.up_limit > 0 } else { is_off(h.up_limit, want) } { due.push(h.hash.clone()) } }
+            client_slow(q, l.sid, due, want)?
+        }
+        if r is .Err(e) { if failed.is_empty() { failed = "${l.name}: ${e.why}" } }
     }
     if rate is .Some(_) && !s.braked { s.braked = true; note(mut s, "upload brake on: ${gb(n.uploaded)} of ${c.limits.cap_30d_gb} GB used") }
-    if rate is .None { s.braked = false; note(mut s, "upload brake off: ${gb(n.uploaded)} used") }
+    // Limits that could not be lifted are tried again.
+    if rate is .None && failed.is_empty() { s.braked = false; note(mut s, "upload brake off: ${gb(n.uploaded)} used") }
+    if !failed.is_empty() { fail Oops { why: failed } }
 }
 
 priv fn find_tracker(c: Config, name: str) -> Tracker fails { Oops } {
@@ -342,7 +349,8 @@ pub struct Link {
     pub usage_next: u64 = 0
     /// Its own numbers; `upload` is only filled in by `usage_of`.
     pub got: Option<Usage> = .None
-    pub panel: bool = false
+    /// Where its seedbox report comes from; empty when it counts for itself.
+    pub report: str = ""
     pub meter: Meter = Meter {}
     pub held: Vec<Held> = []
 }
@@ -375,8 +383,40 @@ priv fn link_for(c: Config, t: Tracker, n: Net) -> (Client, u64) fails { Oops } 
     link_named(c, q.name, n)?
 }
 
+priv const REPORT: str = " seedbox report"
+
+/// Upload of the last 30 days. A seedbox report covers the whole plan, whichever client did the uploading,
+/// so each report counts once and the clients' own counters only count when there is none.
+pub fn uploaded_30d(links: Vec<Link>, own: u64) -> u64 {
+    let seen: Vec<str> = []
+    let sum: u64 = 0
+    for l in links {
+        if l.report.is_empty() || l.got is .None || seen.contains(l.report) { continue }
+        seen.push(l.report.clone())
+        sum += total(l.meter)
+    }
+    if !seen.is_empty() { return sum }
+    sum = own
+    for l in links { if l.report.is_empty() { sum += l.meter.extra } }
+    sum
+}
+
+/// Adds to each report what was uploaded since: by its own clients, and for the first one by those without a report.
+pub fn meter_reports(mut links: Vec<Link>) {
+    let seen: Vec<str> = []
+    for k in 0..links.len() {
+        let from = links[k].report.clone()
+        if from.is_empty() || seen.contains(from) { continue }
+        let .Some(x) = links[k].got else { continue }
+        let mine: Vec<Held> = []
+        for l in links { if l.report == from || (l.report.is_empty() && seen.is_empty()) { for h in l.held { mine.push(h.clone()) } } }
+        seen.push(from)
+        count(mut links[k].meter, x.upload, mine)
+    }
+}
+
 /// Signs in where needed, then reads one client's torrents and numbers.
-priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, now: u64, hurry: bool)
+priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, mut issues: Vec<Issue>, now: u64, hurry: bool)
     needs { http.Client, std.sys.Clock, std.sys.Process } fails { Oops } {
     if needs_pass(q) { fail Oops { why: "the password is not set (Settings)" } }
     if refused.contains(who(q)) { fail Oops { why: "it refused the login; correct it in Settings" } }
@@ -396,35 +436,38 @@ priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, now
         got = try client_list(q, l.sid)
     }
     l.held = got?
-    if now >= l.usage_next || l.got is .None {
-        if q.usage_ssh.is_empty() {
+    l.report = q.usage_ssh.clone()
+    if l.report.is_empty() {
+        if now >= l.usage_next || l.got is .None {
             let (free, all_time) = client_numbers(q, l.sid)?
             let _ = add_upload(mut s, "${q.name} ${q.url}", all_time, now / 86_400)
             l.got = .Some(Usage { at: now, used: 0, quota: free, upload: all_time })
             l.usage_next = now + 60
-        } else if l.got is .None || !hurry {
-            l.usage_next = now + 120
-            l.got = .Some(seedbox_usage(q.usage_ssh, now)?)
         }
+        if l.got is .Some(x) { count(mut l.meter, x.upload, l.held) }
+        return
     }
-    l.panel = !q.usage_ssh.is_empty()
-    if l.got is .Some(x) { count(mut l.meter, x.upload, l.held) }
+    if now < l.usage_next || (hurry && l.got is .Some(_)) { return }
+    l.usage_next = now + 120
+    // The client itself works: without a report its last numbers stay, until they are too old to act on.
+    let told: Result<Usage, Oops> = try seedbox_usage(q.usage_ssh, now)
+    match told { .Ok(x) => { l.got = .Some(x); settle(mut issues, "${q.name}$REPORT", "") }, .Err(e) => settle(mut issues, "${q.name}$REPORT", e.why) }
 }
 
 /// Brings all links up to date. Returns the first trouble, "" when all is well.
-priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, now: u64, hurry: bool) -> str
+priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut issues: Vec<Issue>, now: u64, hurry: bool) -> str
     needs { http.Client, std.sys.Clock, std.sys.Process } {
+    for l in n.links { if (try client_named(c, l.name)) is .Err(_) { settle(mut issues, "${l.name}$REPORT", "") } }
     n.links.retain({ l => (try client_named(c, l.name)) is .Ok(_) })
     let trouble = ""
     n.held = []
-    n.uploaded = 0
     for q in c.clients {
         let k = n.links.len()
         for i in 0..n.links.len() { if n.links[i].name == q.name { k = i } }
         if k == n.links.len() { n.links.push(Link { name: q.name.clone() }) }
         if n.links[k].who != who(q) { n.links[k] = Link { name: q.name.clone(), who: who(q) } }
         if n.links[k].ok || now >= n.links[k].again_at {
-            let r: Result<(), Oops> = try refresh(q, mut n.links[k], mut s, mut refused, now, hurry)
+            let r: Result<(), Oops> = try refresh(q, mut n.links[k], mut s, mut refused, mut issues, now, hurry)
             match r {
                 .Ok(_) => { n.links[k].ok = true; n.links[k].ok_at = now; n.links[k].problem = ""; n.links[k].fails_n = 0 },
                 .Err(e) => {
@@ -439,9 +482,9 @@ priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, now: 
         }
         if !n.links[k].ok && trouble.is_empty() { trouble = "${q.name}: ${n.links[k].problem}" }
         for h in n.links[k].held { n.held.push(h.clone()) }
-        n.uploaded += n.links[k].meter.extra + if n.links[k].panel { n.links[k].meter.panel } else { 0 }
     }
-    n.uploaded += month(s)
+    meter_reports(mut n.links)
+    n.uploaded = uploaded_30d(n.links, month(s))
     trouble
 }
 
@@ -469,8 +512,8 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         let problem = ""
         let ready = true
         let cfg = Config { limits: Limits {} }
-        let (inbox, todo, room, room_ok, lines) = std.sync.Shared.with_mutex(hub, { mut l =>
-            let got = (l.inbox.clone(), l.todo.clone(), l.room.clone(), l.room_ok, l.irc.clone())
+        let (inbox, todo, rooms, lines) = std.sync.Shared.with_mutex(hub, { mut l =>
+            let got = (l.inbox.clone(), l.todo.clone(), l.rooms.clone(), l.irc.clone())
             l.inbox = []
             l.todo = []
             got
@@ -483,7 +526,7 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             let now = now_s()
             if cfg.clients.is_empty() { ready = cfg.grab || cfg.remove; net = Net {}; fail Oops { why: "no downloader is set up (Settings)" } }
             // Announces go first, so the slow seedbox report waits for them.
-            problem = gather(cfg, mut net, mut s, mut refused, now, !inbox.is_empty())
+            problem = gather(cfg, mut net, mut s, mut refused, mut issues, now, !inbox.is_empty())
             let all_ok = problem.is_empty()
             let before = s.watch.clone()
             s.watch = watch(before, net.held, now)
@@ -553,12 +596,17 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             for n in lines { if n.name == x.name { ok = std.num.max<u64>(ok, n.ok_at); why = n.problem.clone() } }
             if t > ok + 900 { lasting.push("${x.name}: no IRC announces: ${if why.is_empty() { "not connected" } else { why.clone() }}") }
         }
+        for x in cfg.trackers {
+            if !x.enabled || !x.matrix.enabled { continue }
+            let ok = started
+            let state = "connecting"
+            for n in rooms { if n.name == x.name { ok = std.num.max<u64>(ok, n.ok_at); state = n.state.clone() } }
+            if room_trouble(x.name, state, t - std.num.min<u64>(t, ok)) is .Some(why) { lasting.push(why.clone()) }
+        }
         let stuck: u64 = 0
         for h in net.held { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
         let report = health(Facts {
             ready: ready, problem: problem.clone(), issues: lasting,
-            room: if cfg.matrix.enabled { room } else { "off" },
-            room_idle_s: t - std.num.min<u64>(t, std.num.max<u64>(room_ok, started)),
             stuck: stuck, braked: s.braked, uploaded: net.uploaded, cap_gb: cfg.limits.cap_30d_gb, torrents: net.held.len(),
         }, t)
         std.sys.Fs.write_atomic(HEALTH, std.json.encode(report)) catch { _ => {} }
@@ -629,6 +677,8 @@ pub fn main() -> u8 {
         let where = "127.0.0.1:7475"
         for i in 0..args.len() { if args[i] == "--listen" && i + 1 < args.len() { where = args[i + 1].clone() } }
         let (addr, port) = parse_listen(where) catch { e => { say(e.why); return 2 } }
+        migrate()
+        sweep_signins()
         let s = load_state() catch { e => { say(e.why); return 1 } }
         let gate = Gate { account: load_account() catch { e => { say(e.why); return 1 } } }
         if gate.account is .None {
@@ -639,7 +689,7 @@ pub fn main() -> u8 {
         defer std.sync.Shared.release_mutex(move hub)
         scope {
             let a = fork { run_engine(hub, s.clone()) }
-            let b = fork { listen_forever(hub) }
+            let b = fork { rooms_forever(hub) }
             let d = fork { irc_forever(hub) }
             provide { Web(hub) } {
                 let options = http.ServeOptions { addr: addr, max_conns: 200, config: http.Config { max_body: 65_536 } }

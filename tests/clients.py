@@ -26,14 +26,33 @@ def de(method, *a):
 def put(folder, i):
     open(f"{DL}/{folder}/{i}.bin", "wb").write(content(i)); os.chown(f"{DL}/{folder}/{i}.bin", 1000, 1000)
 tab = lambda: req("/settings?tab=client")[2]
+
+# Go-betweens that can lose the answer to an add, although the client took it.
+import http.server, threading
+LOSE = dict(tr=0, de=0)
+def between(port, to, kind, word):
+    class P(http.server.BaseHTTPRequestHandler):
+        def log_message(s, *a): pass
+        def do_POST(s):
+            b = s.rfile.read(int(s.headers["Content-Length"])); keep = {k: v for k, v in s.headers.items() if k.lower() in ("authorization", "cookie", "content-type", "x-transmission-session-id")}
+            try: a = r.urlopen(r.Request(f"http://127.0.0.1:{to}{s.path}", b, keep), timeout=30)
+            except e.HTTPError as x: a = x
+            body = a.read()
+            if word in b and a.status == 200 and LOSE[kind]: LOSE[kind] -= 1; s.close_connection = True; s.connection.close(); return
+            s.send_response(a.status)
+            for k in ("Set-Cookie", "X-Transmission-Session-Id", "Content-Type"):
+                if a.headers[k]: s.send_header(k, a.headers[k])
+            s.send_header("Content-Length", str(len(body))); s.end_headers(); s.wfile.write(body)
+    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", port), P).serve_forever, daemon=True).start()
+between(19092, 19091, "tr", b"torrent-add"); between(18113, 18112, "de", b"core.add_torrent_file")
 release_ = lambda name: ctl(dict(name=name, gb=1.2)).decode().strip('"')
 grabbed = lambda name: any(g["name"] == name and g["live"] for g in st()["grabs"])
 
 # signing in
-A = dict(url="http://127.0.0.1:19091", user="demo", kind="transmission", name="")
+A = dict(url="http://127.0.0.1:19092", user="demo", kind="transmission", name="")
 req("/settings/add-client", dict(A, **{"pass": "nope"})); T("Transmission: wrong password", until(lambda: "login was refused" in tab()) is not None)
 req("/settings/add-client", dict(A, **{"pass": "demo-only"})); T("Transmission: added", until(lambda: "transmission works" in tab()) is not None)
-B2 = dict(url="http://127.0.0.1:18112", user="", kind="deluge", name="", **{"pass": "deluge"})
+B2 = dict(url="http://127.0.0.1:18113", user="", kind="deluge", name="", **{"pass": "deluge"})
 req("/settings/add-client", dict(B2, **{"pass": "nope"})); T("Deluge: wrong password", until(lambda: "login was refused" in tab()) is not None)
 req("/settings/add-client", B2); T("Deluge: the missing Label plugin is explained", until(lambda: "Label plugin" in text(tab()) and "Nothing was saved" in tab(), 40) is not None)
 de("auth.login", "deluge")
@@ -62,6 +81,11 @@ T("Transmission has it, labelled", held().get(a + ".bin", {}).get("labels") == [
 T("Deluge has it, labelled", heldd().get(b + ".bin", {}).get("label") == "transfusarr-feed", heldd())
 T("both seeding", until(lambda: held()[a + ".bin"]["leftUntilDone"] == 0 and heldd()[b + ".bin"]["is_finished"], 40) is not None)
 T("the page shows both", until(lambda: f"{a}.bin" in req("/")[2] and f"{b}.bin" in req("/")[2] and text(req("/")[2]).count("seeding") >= 2, 30) is not None)
+
+# the answer to an add gets lost
+LOSE.update(tr=1, de=1); g = release_("Five.ToTr"); k5 = release_("Six.ToDe"); put("complete", g); put("de", k5)
+T("grabbed although Transmission's answer was lost", until(lambda: grabbed("Five.ToTr"), 75) is not None and LOSE["tr"] == 0 and held().get(g + ".bin", {}).get("labels") == ["transfusarr-demo"], held().get(g + ".bin"))
+T("grabbed although Deluge's answer was lost", until(lambda: grabbed("Six.ToDe"), 75) is not None and LOSE["de"] == 0 and heldd().get(k5 + ".bin", {}).get("label") == "transfusarr-feed", heldd().get(k5 + ".bin"))
 
 # somebody else's torrents
 c = release_("Three.Other"); d = release_("Four.Other"); C64 = lambda i: base64.b64encode(torrent(i)).decode()

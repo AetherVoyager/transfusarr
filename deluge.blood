@@ -10,11 +10,13 @@ priv fn de_send(q: Client, sid: str, method: str, params: str) -> http.ClientRes
     r
 }
 
+priv const DE_HAS: str = "Deluge already has this torrent"
+
 /// The `result` of the answer; Deluge reports its errors beside it.
 pub fn de_answer(text: str) -> std.json.Value fails { Oops } {
     let v = std.json.Value.parse(text) catch { _ => fail Oops { why: "Deluge's answer was not understood" } }
     if v.get_view("error") is .Some(e) { if !e.is_null() {
-        if text_at(e, "message").contains("already in session") { fail Oops { why: "Deluge already has this torrent" } }
+        if text_at(e, "message").contains("already in session") { fail Oops { why: DE_HAS.clone() } }
         fail Oops { why: "Deluge said: ${brief(text_at(e, "message"))}" }
     } }
     v.get("result") catch { _ => fail Oops { why: "Deluge's answer was not understood" } }
@@ -91,12 +93,42 @@ pub fn de_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { O
     de_parse(de_call(q, sid, "core.get_torrents_status", "[{\"label\":${std.json.encode(mine)}},[\"name\",\"label\",\"state\",\"is_finished\",\"total_wanted\",\"total_remaining\",\"total_uploaded\",\"seeding_time\",\"max_upload_speed\",\"total_seeds\"]]")?)
 }
 
+/// Whose a torrent is: None when Deluge does not have it, "" when it is not ours.
+priv fn de_owner(q: Client, sid: str, hash: str) -> Option<str> needs { http.Client } fails { Oops } {
+    let all = de_call(q, sid, "core.get_session_state", "[]")?
+    let has = false
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) { if (x.as_str() ?? "") == hash { has = true } } }
+    if !has { return .None }
+    .Some(owner_of(text_at(de_call(q, sid, "core.get_torrent_status", "[\"$hash\",[\"label\"]]")?, "label")) ?? "")
+}
+
+priv fn de_put(q: Client, sid: str, file: [u8], label: str) -> str needs { http.Client } fails { Oops } {
+    let hash = de_call(q, sid, "core.add_torrent_file", "[\"$label.torrent\",\"${std.enc.base64_str(file, .Standard)}\",{\"add_paused\":false}]")?.as_str() ?? ""
+    if !is_hash(hash) { fail Oops { why: "Deluge did not take the torrent, or already has it" } }
+    hash
+}
+
 pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
     let label = label_for(tracker)
     // First the label, so that a failure leaves nothing behind.
     if !de_labels(q, sid)?.contains(label) { let _ = de_call(q, sid, "label.add", "[\"$label\"]")? }
-    let hash = de_call(q, sid, "core.add_torrent_file", "[\"$label.torrent\",\"${std.enc.base64_str(file, .Standard)}\",{\"add_paused\":false}]")?.as_str() ?? ""
-    if !is_hash(hash) { fail Oops { why: "Deluge did not take the torrent, or already has it" } }
+    let hash = info_hash(file)
+    if !hash.is_empty() {
+        if de_owner(q, sid, hash)? is .Some(who) {
+            // Ours already: an earlier try got through, but its answer was lost.
+            if who == tracker { return }
+            fail Oops { why: DE_HAS.clone() }
+        }
+    }
+    let put: Result<str, Oops> = try de_put(q, sid, file, label)
+    match put {
+        .Ok(h) => { hash = h },
+        .Err(e) => {
+            // It was not there before, so if it is now, this is the one just sent.
+            let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == DE_HAS { .Ok(.None) } else { try de_owner(q, sid, hash) }
+            if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
+        },
+    }
     let marked: Result<(), Oops> = try { let _ = de_call(q, sid, "label.set_torrent", "[\"$hash\",\"$label\"]")? }
     if marked is .Err(e) {
         // Without its label nobody would ever remove it.

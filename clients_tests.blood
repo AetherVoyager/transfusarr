@@ -4,14 +4,14 @@ priv fn hash(c: str) -> str { c.repeat(40) }
 
 test "0.2.5 settings turn into the first downloader" {
     let c = std.json.decode<transfusarr.Config>("{\"usage_ssh\":\"/x\",\"qbit\":{\"url\":\"http://127.0.0.1:8080\",\"user\":\"u\",\"pass\":\"p\"},\"limits\":{}}")?
-    transfusarr.carry_over(mut c)
+    let _ = transfusarr.carry_over(mut c)
     assert c.clients.len() == 1 && c.clients[0].name == "qbittorrent" && c.clients[0].kind == "qbittorrent"
     assert c.clients[0].pass == "p" && c.clients[0].usage_ssh == "/x" && c.usage_ssh == "" && c.qbit.pass == ""
-    transfusarr.carry_over(mut c)
+    assert transfusarr.carry_over(mut c).is_empty()
     assert c.clients.len() == 1 && transfusarr.check_config(c) is .None
     // Never set up: nothing to carry over.
     let n = std.json.decode<transfusarr.Config>("{\"qbit\":{\"url\":\"http://127.0.0.1:8080\",\"user\":\"\",\"pass\":\"\"},\"limits\":{}}")?
-    transfusarr.carry_over(mut n)
+    let _ = transfusarr.carry_over(mut n)
     assert n.clients.is_empty()
 }
 
@@ -95,4 +95,44 @@ test "no daily limit unless one is set" {
     assert t.max_per_day == 0 && transfusarr.wants(t, i, 500) is .Yes
     t.max_per_day = 3
     assert transfusarr.wants(t, i, 2) is .Yes && transfusarr.wants(t, i, 3) is .No
+}
+
+test "a tracker stopped with a daily limit of 0 stays stopped after the upgrade" {
+    let c = std.json.decode<transfusarr.Config>("{\"qbit\":{\"url\":\"http://127.0.0.1:8080\",\"pass\":\"p\"},\"limits\":{},\"trackers\":[{\"name\":\"a\",\"url\":\"https://a.example\",\"enabled\":true,\"max_per_day\":0},{\"name\":\"b\",\"url\":\"https://b.example\",\"enabled\":true,\"max_per_day\":3}]}")?
+    let off = transfusarr.carry_over(mut c)
+    assert off.len() == 1 && off[0] == "a" && !c.trackers[0].enabled && c.trackers[1].enabled
+    // Switched on again on purpose, it stays on.
+    c.trackers[0].enabled = true
+    assert transfusarr.carry_over(mut c).is_empty() && c.trackers[0].enabled
+}
+
+test "the hash of a torrent file" {
+    assert transfusarr.info_hash("d8:announce3:abc4:infod6:lengthi5e4:name1:a5:filesld4:pathl1:beeee3:zzzi1ee") == "27957d8e9e4b04bf13f1a6eb6d76c607aa4cb4fe"
+    for bad in ["", "d", "de", "x4:infoi1ee", "d4:info", "d4:infod", "d4:info99999999999:ae", "d3:abc", "d9:infoi1ee"] { assert transfusarr.info_hash(bad) == "" }
+}
+
+priv fn up(hash_of: str, uploaded: u64) -> transfusarr.Held {
+    transfusarr.Held { hash: hash(hash_of), name: "x", category: "demo", tags: "transfusarr", state: "uploading", size: 100, uploaded: uploaded, seeded_s: 0, left: 0, up_limit: 0 }
+}
+
+test "a seedbox report counts once, whoever did the uploading" {
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 1000 }
+    let links: Vec<transfusarr.Link> = [
+        transfusarr.Link { name: "a", report: "/x", got: .Some(seen), held: [up("a", 10)] },
+        transfusarr.Link { name: "b", report: "/x", got: .Some(seen), held: [up("b", 10)] },
+        transfusarr.Link { name: "c", got: .Some(seen), held: [up("c", 10)] },
+    ]
+    transfusarr.meter_reports(mut links)
+    assert transfusarr.uploaded_30d(links, 500) == 1000
+    // Since the report, each of them uploaded some more.
+    links[0].held = [up("a", 11)]
+    links[1].held = [up("b", 12)]
+    links[2].held = [up("c", 14)]
+    transfusarr.meter_reports(mut links)
+    assert transfusarr.uploaded_30d(links, 500) == 1007
+    // Without any report the clients' own counters are used.
+    links[0].got = .None
+    links[1].got = .None
+    links[2].meter.extra = 3
+    assert transfusarr.uploaded_30d(links, 500) == 503
 }

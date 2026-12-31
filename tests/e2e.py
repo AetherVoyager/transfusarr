@@ -81,13 +81,21 @@ T('removed once someone else seeds',(x:=until(lambda:any(d['name'].startswith('B
 T('others are kept','Sintel' in req('/')[2])
 req('/settings/app',dict(grab='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_gb=250,stuck_h=24))
 # announces
-T('empty room form is explained','first fill in' in req('/settings/signin',{})[2])
-req('/settings/room',dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo',tracker='demo'))
-req('/settings/signin',{}); T('code shown',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('approve')
+T('empty room form is explained','first fill in' in req('/settings/signin/demo',{})[2])
+M=dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo')
+req('/settings/signin/demo',M); T('code shown for the first settings',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('decline')
+T('declined sign-in is explained',until(lambda:'sign-in was declined' in req('/settings?tab=announce')[2],15) is not None); lost=0
+for k in range(4):
+    req('/settings/signin/demo',dict(M,label=f'Demo{k}')); seen=until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None; time.sleep(4)
+    lost+=not(seen and 'ABCD-EFGH' in req('/settings?tab=announce')[2]); room('decline'); until(lambda:'sign-in was declined' in req('/settings?tab=announce')[2],15)
+T('connecting with edited settings keeps the code',lost==0,lost)
+req('/settings/signin/demo',M); T('code shown',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('approve')
 T('listening',until(lambda:'>listening<' in req('/')[2],25) is not None)
 i=ctl(dict(name='Agent.327.2017.2160p.WEB-DL.HEVC',gb=4.4)).decode().strip('"')
 room('say',**{'from':'@bot:test','body':f'[Demo] [NEW] someone has uploaded Agent.327.2017.2160p.WEB-DL.HEVC grab it now! [Category: Movie] [Type: WEB-DL] [Size: 4.4 GiB] [Freeleech: 100%] [Link: https://localhost:9443/torrents/{i}]'})
 T('announce grabbed',(x:=until(lambda:'Agent.327' in str(st()['grabs']),15)) is not None,f'{x}s')
+T('sign-in saved for its tracker',os.path.exists(D+'matrix-demo.json'))
+req('/settings/signout/demo',{}); T('sign-out deletes it',until(lambda:not os.path.exists(D+'matrix-demo.json'),40) is not None)
 # IRC
 irc=lambda p,**k: json.loads(r.urlopen('http://127.0.0.1:16698/'+p+'?'+up.urlencode(k)).read())
 I=dict(server='localhost',port=16697,channel='#members',nick='demo-bot',enabled='1'); I['from']='Announcer'; IP='/settings/irc/demo'
