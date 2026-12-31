@@ -14,7 +14,7 @@ HELD, RELEASES, BYTES = {}, [], {"up": 0}
 def add(name, gb, seeded_d=0.0, ratio=0.0, left=0.0, state="uploading", tags="transfusarr"):
     h = hashlib.sha1(name.encode()).hexdigest()
     HELD[h] = dict(hash=h, name=name, category="demo", tags=tags, state=state, size=int(gb * GB), uploaded=int(gb * GB * ratio),
-                   seeding_time=int(seeded_d * 86400), amount_left=int(left * GB), up_limit=0)
+                   seeding_time=int(seeded_d * 86400), amount_left=int(left * GB), up_limit=0, num_complete=1 if name.startswith("Big.Buck") else 5)
 
 
 add("Big.Buck.Bunny.2008.2160p.WEB-DL.AV1", 8.4, 7.9, 2.31)
@@ -58,6 +58,10 @@ class Tracker(Base):
         if p.path == "/ctl/release":
             q = dict(up.parse_qsl(p.query))
             return self.out(200, release(q["name"], float(q["gb"]), q.get("free", "1") == "1"))
+        if p.path == "/ctl/seeders":
+            for t in HELD.values():
+                if t["name"].startswith("Big.Buck"): t["num_complete"] = 2
+            return self.out(200, {})
         if m := re.match(r"/torrent/download/(\d+)\.key$", p.path):
             return self.out(200, b"d7:comment40:" + b"-" * 40 + b"4:infod4:name4:" + m[1].encode() + b"ee", "application/x-bittorrent")
         if p.path == "/1/api":  # what Prowlarr would answer

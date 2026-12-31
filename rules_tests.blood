@@ -107,3 +107,11 @@ test "removal: waits for the extra hours too" {
     assert yes(transfusarr.may_remove(t, transfusarr.Held { seeded_s: 7 * 86_400 + 12 * 3600, ..held() }))
     assert transfusarr.Tracker { name: "a", url: "b" }.extra_h == 12
 }
+
+test "a torrent is only let go when someone else seeds it" {
+    for n in [0u64, 1] { assert !transfusarr.others_seed(transfusarr.Held { seeders: n, ..held() }) }
+    assert transfusarr.others_seed(transfusarr.Held { seeders: 2, ..held() })
+    let base = "\"hash\":\"a\",\"name\":\"n\",\"state\":\"stalledUP\",\"size\":5,\"uploaded\":3,\"seeding_time\":4,\"amount_left\":0"
+    let h = transfusarr.parse_held("[{$base},{$base,\"num_complete\":-1},{$base,\"num_complete\":3}]")?
+    assert h[0].seeders == 0 && h[1].seeders == 0 && h[2].seeders == 3
+}

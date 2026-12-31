@@ -179,6 +179,12 @@ priv fn clean(c: Config, mut s: State, held: Vec<Held>, sid: str)
                 .No { why: _ } => if may_drop(h, idle) { "no progress for $idle h" } else { "" },
             }
             if why.is_empty() { break }
+            // Never the last seeder: the torrent would die. A dead download has nothing to seed.
+            if h.left == 0 && !others_seed(h) {
+                let key = "alone ${h.hash}"
+                if times_told(s, key) == 0 { note(mut s, "${t.name}: keeping ${h.name}: its rule is met, but no other seeder is known"); tell(mut s, key) }
+                break
+            }
             if c.remove { drop_torrent(c, mut s, h, sid, why, "rule")? } else {
                 let key = "due ${h.hash}"
                 if times_told(s, key) == 0 { record(mut s, t.name, as_item(h), "due", "$why; removing is off", "rule", now_s()); tell(mut s, key) }

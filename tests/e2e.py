@@ -63,6 +63,14 @@ req('/settings/test-tracker/demo',dict(url='https://localhost:9443',token='demo-
 T('secrets never shown',not any(x in req(p)[2] for p in('/settings?tab=client','/settings?tab=indexers','/logs','/settings?tab=account') for x in('demo-only','demo-token')))
 T('numbers from qBittorrent',until(lambda:'412.0 GB free' in req('/')[2],70) is not None)
 T('others\' torrents hidden','Not.Ours' not in req('/')[2] and 'Sintel' in req('/')[2])
+# never the last seeder
+req('/settings/app',dict(grab='1',remove='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_gb=250,stuck_h=24))
+T('the only seeder waits',until(lambda:'waiting for another seeder' in req('/')[2] and 'no other seeder is known' in req('/logs')[2],25) is not None); time.sleep(12)
+T('and is not removed','Big.Buck' in req('/')[2] and not any(d['name'].startswith('Big.Buck') for d in st()['done']))
+r.urlopen('https://localhost:9443/ctl/seeders',context=ssl._create_unverified_context()).read()
+T('removed once someone else seeds',(x:=until(lambda:any(d['name'].startswith('Big.Buck') for d in st()['done']),25)) is not None,f'{x}s')
+T('others are kept','Sintel' in req('/')[2])
+req('/settings/app',dict(grab='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_gb=250,stuck_h=24))
 # announces
 T('empty room form is explained','first fill in' in req('/settings/signin',{})[2])
 req('/settings/room',dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo',tracker='demo'))

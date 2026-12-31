@@ -155,9 +155,10 @@ priv fn state_words(state: str) -> str {
 
 priv fn held_row(s: State, c: Option<Config>, t: Held, now: u64) -> str {
     let need: u64 = 0
-    if c is .Some(x) { for k in x.trackers { if k.name == t.category { need = k.days * 86_400 + k.extra_h * 3600 } } }
+    let due = false
+    if c is .Some(x) { for k in x.trackers { if k.name == t.category { need = k.days * 86_400 + k.extra_h * 3600; due = may_remove(k, t) is .Yes } } }
     let idle = idle_h(s.watch, t.hash, now)
-    let extra = if t.left > 0 && idle >= 1 { "<span class='warn'>no progress for $idle h</span>" } else if t.up_limit > 0 { "<span class='warn'>slowed</span>" } else { "" }
+    let extra = if t.left > 0 && idle >= 1 { "<span class='warn'>no progress for $idle h</span>" } else if due && !others_seed(t) { "<span class='warn'>waiting for another seeder</span>" } else if t.up_limit > 0 { "<span class='warn'>slowed</span>" } else { "" }
     let kept = s.keep.contains(t.hash)
     let (word, on, cls, tip) = if kept { ("Kept", "0", " on", "Let Transfusarr remove it again") } else { ("Keep", "1", "", "Never remove it automatically") }
     let days = "${t.seeded_s / 86_400} d ${t.seeded_s % 86_400 / 3600} h"
@@ -180,6 +181,7 @@ priv fn remove_page(l: Live, c: Config, hash: str) -> str {
                     else { "<p class='bad'>It has not met its rule yet (${rule_words(t)}). Removing it now can earn you a hit-and-run warning.</p>" }
             }
         }
+        if h.left == 0 && !others_seed(h) { warn.push("<p class='bad'>No other seeder is known. Without you the torrent may die.</p>") }
         return "<div class='panel'><h2>${esc(h.name)}</h2><p>${gb(h.size)}, ratio ${ratio(ratio_pct(h))}, seeded ${h.seeded_s / 86_400} d ${h.seeded_s % 86_400 / 3600} h</p>$warn<p>The torrent and its files are deleted from the disk. This cannot be undone.</p><div class='row' style='margin-top:1.3rem'><form method='post' action='/torrent/remove'><input type='hidden' name='hash' value='${esc(h.hash)}'><button>${icon("remove")}Delete torrent and files</button></form><a href='/'>Cancel</a></div></div>"
     }
     "<p>That torrent is no longer there. <a href='/'>Back to the dashboard</a></p>"

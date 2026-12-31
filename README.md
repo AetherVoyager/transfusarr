@@ -90,6 +90,8 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 | The days or the ratio are done | either is reached. Many sites still warn you if the days are missing |
 | The days and the ratio are done | both are reached |
 
+A finished torrent also waits until the tracker counts at least one more seeder besides you, so Transfusarr never lets one die. The count comes from qBittorrent, which refreshes it with each announce to the tracker. If it is not known, the torrent stays.
+
 A download stuck for 72 hours with less than 5% fetched is also removed. **Keep** on the dashboard protects a torrent from all of this.
 
 ## Security

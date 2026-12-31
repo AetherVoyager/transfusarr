@@ -40,7 +40,12 @@ pub struct Held {
     pub left: u64
     /// Upload limit in bytes per second; 0 = none.
     pub up_limit: u64
+    /// Seeders the tracker counts, normally with us among them; 0 = not known.
+    pub seeders: u64 = 0
 }
+
+/// Someone else would keep the torrent alive. When the tracker's count is not known, the answer is no.
+pub fn others_seed(h: Held) -> bool { h.seeders >= 2 }
 
 pub fn has_word(name: str, word: str) -> bool {
     std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(word))
