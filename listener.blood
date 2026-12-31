@@ -76,6 +76,15 @@ priv fn sign_in(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, m: Matrix
     fail Oops { why: "the code expired; start again" }
 }
 
+/// Whether the saved settings are still those this listener was started with.
+priv fn is_current(name: str, by_number: bool, m: Matrix) -> bool needs { std.sys.Fs } {
+    let c = load_config() catch { _ => return false }
+    for t in c.trackers {
+        if t.name == name { return t.enabled && t.matrix.enabled && (t.kind == "unit3d") == by_number && std.json.encode(t.matrix) == std.json.encode(m) }
+    }
+    false
+}
+
 /// One tracker's room, until its settings change or the user disconnects it.
 priv fn stay_in_room(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, by_number: bool, m: Matrix) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let room_id = ""
@@ -85,12 +94,10 @@ priv fn stay_in_room(hub: std.sync.Shared<std.sync.Mutex<Live>>, name: str, by_n
     let dead = false
     let last = ""
     while !room_stopped(hub, name) {
-        let signin = std.sync.Shared.with_mutex(hub, { mut l =>
-            let asked = l.want_signin.contains(name)
-            l.want_signin.retain({ n => n != name })
-            asked
-        })
-        if signin {
+        if std.sync.Shared.with_mutex(hub, { l => l.want_signin.contains(name) }) {
+            // With changed settings this listener is about to end: the next one signs in.
+            if !is_current(name, by_number, m) { nap(250); continue }
+            std.sync.Shared.with_mutex(hub, { mut l => l.want_signin.retain({ n => n != name }) })
             let r: Result<(), Oops> = try sign_in(hub, name, m)
             dead = false
             since = ""
@@ -167,9 +174,37 @@ priv fn forget_signins(hub: std.sync.Shared<std.sync.Mutex<Live>>) needs { std.s
         }
         out
     })
-    if gone.is_empty() { return }
-    for n in gone { std.sys.Fs.remove(signin_file(n)) catch { _ => {} } }
-    std.sync.Shared.with_mutex(hub, { mut l => l.leaving.retain({ n => !gone.contains(n) }) })
+    // One that cannot be deleted stays on the list and is tried again.
+    let done: Vec<str> = []
+    for n in gone { if drop_signin(signin_file(n)) { done.push(n.clone()) } }
+    if done.is_empty() { return }
+    std.sync.Shared.with_mutex(hub, { mut l => l.leaving.retain({ n => !done.contains(n) }) })
+}
+
+/// Deletes a saved sign-in; true once it is gone.
+priv fn drop_signin(file: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(file) catch { _ => {} }
+    !(std.sys.Fs.exists(file) catch { _ => true })
+}
+
+/// Whether a file is the sign-in of a tracker that is gone or whose Matrix is off.
+pub fn is_left_over(c: Config, file: str) -> bool {
+    if !file.starts_with("matrix-") || !file.ends_with(".json") { return false }
+    for t in c.trackers { if t.matrix.enabled && signin_file(t.name) == file { return false } }
+    true
+}
+
+/// Runs once at the start: a sign-out may have been cut short by a restart.
+pub fn sweep_signins() needs { std.sys.Fs, std.sys.Stdio } {
+    let known = std.sys.Fs.exists(CONFIG) catch { _ => return }
+    if !known { return }
+    // Settings that cannot be read say nothing about what may go.
+    let c = load_config() catch { _ => return }
+    let files = std.sys.Fs.list(".") catch { _ => return }
+    for f in files {
+        if !is_left_over(c, f.name) { continue }
+        say(if drop_signin(f.name) { "Matrix: deleted ${f.name}, which is no longer used" } else { "cannot delete ${f.name}" })
+    }
 }
 
 /// Starts a listener for every tracker that wants one, and ends those whose settings changed.

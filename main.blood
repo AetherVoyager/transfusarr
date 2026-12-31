@@ -516,6 +516,7 @@ pub fn main() -> u8 {
         for i in 0..args.len() { if args[i] == "--listen" && i + 1 < args.len() { where = args[i + 1].clone() } }
         let (addr, port) = parse_listen(where) catch { e => { say(e.why); return 2 } }
         migrate()
+        sweep_signins()
         let s = load_state() catch { e => { say(e.why); return 1 } }
         let gate = Gate { account: load_account() catch { e => { say(e.why); return 1 } } }
         if gate.account is .None {

@@ -87,7 +87,8 @@ pub struct Config {
     pub qbit: Qbit
     pub limits: Limits
     pub trackers: Vec<Tracker> = []
-    /// Only read, to move it to its tracker.
+    /// Only read, to move it to its tracker. Left out when empty: 0.2.5 cannot read a null here.
+    @std.Json(omit_empty: true)
     pub matrix: Option<OldRoom> = .None
 }
 

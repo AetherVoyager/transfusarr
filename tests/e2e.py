@@ -78,6 +78,12 @@ req('/settings/app',dict(grab='1',min_free_gb=40,max_upload_30d_gb=225,cap_30d_g
 # announces
 T('empty room form is explained','first fill in' in req('/settings/signin/demo',{})[2])
 M=dict(homeserver='http://127.0.0.1:19000',room='#demo:test',sender='@bot:test',label='Demo')
+req('/settings/signin/demo',M); T('code shown for the first settings',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('decline')
+T('declined sign-in is explained',until(lambda:'sign-in was declined' in req('/settings?tab=announce')[2],15) is not None); lost=0
+for k in range(4):
+    req('/settings/signin/demo',dict(M,label=f'Demo{k}')); seen=until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None; time.sleep(4)
+    lost+=not(seen and 'ABCD-EFGH' in req('/settings?tab=announce')[2]); room('decline'); until(lambda:'sign-in was declined' in req('/settings?tab=announce')[2],15)
+T('connecting with edited settings keeps the code',lost==0,lost)
 req('/settings/signin/demo',M); T('code shown',until(lambda:'ABCD-EFGH' in req('/settings?tab=announce')[2],15) is not None); room('approve')
 T('listening',until(lambda:'>listening<' in req('/')[2],25) is not None)
 i=ctl(dict(name='Agent.327.2017.2160p.WEB-DL.HEVC',gb=4.4)).decode().strip('"')

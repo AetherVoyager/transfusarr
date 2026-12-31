@@ -145,6 +145,8 @@ test "the one room of older versions moves to its tracker" {
     assert c.matrix is .None && c.trackers[0].matrix.room.is_empty() && !c.trackers[0].matrix.enabled
     let m = c.trackers[1].matrix.clone()
     assert m.enabled && m.homeserver == "https://m.example" && m.room == "#r:x" && m.sender == "@b:x" && m.label == "Two"
+    // 0.2.5 refuses a null there.
+    assert !std.json.encode(c).contains("\"matrix\":null")
     // Saved and read again there is nothing left to move.
     let again = std.json.decode<transfusarr.Config>(std.json.encode(c))?
     assert transfusarr.move_room(mut again) is .None && again.trackers[1].matrix.room == "#r:x"
@@ -155,6 +157,13 @@ test "an old room without its tracker is kept, an empty one is dropped" {
     assert transfusarr.move_room(mut c) is .None && c.matrix is .Some(_)
     let e = std.json.decode<transfusarr.Config>("{\"qbit\":{},\"limits\":{},\"matrix\":{}}")?
     assert transfusarr.move_room(mut e) is .None && e.matrix is .None
+}
+
+test "only sign-ins nobody uses are swept away" {
+    let c = transfusarr.Config { qbit: transfusarr.Qbit {}, limits: transfusarr.Limits {} }
+    for n in ["on", "off"] { c.trackers.push(transfusarr.Tracker { name: n.clone(), url: "https://$n.example", matrix: transfusarr.Matrix { enabled: n == "on" } }) }
+    assert transfusarr.is_left_over(c, "matrix-off.json") && transfusarr.is_left_over(c, "matrix-gone.json")
+    for f in ["matrix-on.json", "matrix.json", "config.json", "state.json", "matrix-x.txt"] { assert !transfusarr.is_left_over(c, f) }
 }
 
 test "each tracker has its own Matrix room" {
