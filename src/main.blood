@@ -43,6 +43,12 @@ pub fn mark_seen(mut s: State, at: u64, id: str) {
     if s.seen[at].ids.len() > 1000 { drop_first(mut s.seen[at].ids) }
 }
 
+/// Every grab goes through here, so the list stays bounded. A list that is already too long shrinks too.
+pub fn add_grab(mut s: State, g: Grab) {
+    s.grabs.push(g.clone())
+    while s.grabs.len() > 1000 { drop_first(mut s.grabs) }
+}
+
 pub fn grabs_since(s: State, tracker: str, from: u64) -> u64 {
     let n: u64 = 0
     for g in s.grabs { if g.tracker == tracker && g.at >= from { n += 1 } }
@@ -114,8 +120,7 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
         record(mut s, t.name, i, "matched", "grabbing is off", via, now)
     }
     mark_seen(mut s, at, i.id)
-    s.grabs.push(Grab { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size, live: c.grab })
-    if s.grabs.len() > 1000 { drop_first(mut s.grabs) }
+    add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size, live: c.grab })
     save(s)?
 }
 
@@ -262,7 +267,7 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, n: Net)
             client_add(q, n.links[k].sid, torrent_file(i)?, t.name)?
             record(mut s, t.name, i, "grabbed", "chosen by you", "you", now)
             if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
-            s.grabs.push(Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
+            add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
             save(s)?
         },
         .TestClient { name: _, form: _ } | .TestTracker { name: _, form: _ } => {},
