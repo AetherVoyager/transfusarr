@@ -5,7 +5,7 @@ priv fn de_send(q: Client, sid: str, method: str, params: str) -> http.ClientRes
     let req = http.ClientRequest.post(if q.url.ends_with("/json") { q.url.clone() } else { "${q.url}/json" })
         .with_json_body("{\"method\":\"$method\",\"params\":$params,\"id\":1}")
     if !sid.is_empty() { req = (move req).with_header("Cookie", sid) catch { _ => fail Oops { why: "bad request" } } }
-    let r = send("Deluge", move req)?
+    let r = send("Deluge", (move req).with_timeout(secs(PATIENCE_S)))?
     if r.status != 200 { fail Oops { why: "Deluge answered ${r.status}" } }
     r
 }

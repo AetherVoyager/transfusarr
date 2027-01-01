@@ -86,6 +86,26 @@ priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, n
     if s.rels.len() > 500 { drop_first(mut s.rels) }
 }
 
+/// Hands a torrent to the client. True when it did not confirm in time: a frozen client still has the request
+/// and takes it when it goes on, so the grab counts, and it is not sent twice.
+priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { http.Client } fails { Oops } {
+    let r: Result<(), Oops> = try client_add(q, sid, file, tracker)
+    if r is .Err(e) { if is_late(e.why) { return true }; fail Oops { why: e.why.clone() } }
+    false
+}
+
+priv const UNCONFIRMED: str = "the downloader was slow to confirm it"
+
+/// Why this client gets nothing new now, or "".
+priv fn busy(c: Config, s: State, n: Net, k: u64, now: u64) -> str {
+    if c.limits.max_active == 0 { return "" }
+    let of: Vec<str> = []
+    for t in c.trackers { if client_of(c, t) is .Some(q) && q.name == n.links[k].name { of.push(t.name.clone()) } }
+    let have = active(s, n.held, n.links[k].name, of, n.links[k].ok_at, now)
+    if have < c.limits.max_active { return "" }
+    "still downloading $have, your limit is ${c.limits.max_active} at once"
+}
+
 /// Decides on one new release and, when `grab` is on, takes it. `at` is the tracker's seen-list.
 priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, via: str)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
@@ -97,16 +117,19 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
         return
     }
     let (q, k) = link_for(c, t, n)?
-    if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } {
+    let hold = busy(c, s, n, k, now)
+    if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } { hold = why.clone() }
+    if !hold.is_empty() {
         // Stays unseen: it is taken later if room appears while still listed.
         let key = "room ${t.name} ${i.id}"
-        if times_told(s, key) == 0 { record(mut s, t.name, i, "waiting", why, via, now); tell(mut s, key) }
+        if times_told(s, key) == 0 { record(mut s, t.name, i, "waiting", hold, via, now); tell(mut s, key) }
         return
     }
+    let late = false
     if c.grab {
         let done: Result<(), Oops> = try {
             let file = torrent_file(i)?
-            client_add(q, n.links[k].sid, file, t.name)?
+            late = hand_over(q, n.links[k].sid, file, t.name)?
         }
         if done is .Err(e) {
             let key = "fail ${t.name} ${i.id}"
@@ -115,13 +138,15 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
             if times_told(s, key) >= 3 { mark_seen(mut s, at, i.id) }
             return
         }
-        record(mut s, t.name, i, "grabbed", "", via, now)
+        record(mut s, t.name, i, "grabbed", if late { UNCONFIRMED } else { "" }, via, now)
     } else {
         record(mut s, t.name, i, "matched", "grabbing is off", via, now)
     }
     mark_seen(mut s, at, i.id)
     add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size, live: c.grab })
     save(s)?
+    // Nothing more for this client in this round.
+    if late { fail Oops { why: "${q.name}: $LATE" } }
 }
 
 priv fn poll(c: Config, t: Tracker, mut s: State, n: Net)
@@ -178,6 +203,10 @@ priv fn clean(c: Config, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
     for h in n.held {
         if s.keep.contains(h.hash) { continue }
+        // The list of a client that does not answer is an old one.
+        let current = false
+        for l in n.links { if l.name == h.client && l.ok { current = true } }
+        if !current { continue }
         for t in c.trackers {
             if h.category != t.name { continue }
             let idle = idle_h(s.watch, h.hash, now_s())
@@ -264,8 +293,8 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, n: Net)
             let now = now_s()
             let (q, k) = link_for(c, t, n)?
             if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } { fail Oops { why: why } }
-            client_add(q, n.links[k].sid, torrent_file(i)?, t.name)?
-            record(mut s, t.name, i, "grabbed", "chosen by you", "you", now)
+            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name)?
+            record(mut s, t.name, i, "grabbed", if late { "chosen by you; $UNCONFIRMED" } else { "chosen by you" }, "you", now)
             if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
             add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
             save(s)?
@@ -351,6 +380,8 @@ pub struct Link {
     /// Failures in a row, and when to try again: a dead client must not slow down the others.
     pub fails_n: u64 = 0
     pub again_at: u64 = 0
+    /// Since when it takes too long to answer; 0 = it does not.
+    pub slow_since: u64 = 0
     pub usage_next: u64 = 0
     /// Its own numbers; `upload` is only filled in by `usage_of`.
     pub got: Option<Usage> = .None
@@ -428,6 +459,7 @@ priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, mut
     // A session can run out: then sign in once more, in the same round.
     let known = !l.sid.is_empty()
     let got: Result<Vec<Held>, Oops> = if known { try client_list(q, l.sid) } else { .Err(Oops { why: "" }) }
+    if got is .Err(e) && is_late(e.why) { fail Oops { why: e.why.clone() } }
     if got is .Err(_) {
         l.sid = ""
         let sid: Result<str, Oops> = try client_login(q)
@@ -459,10 +491,16 @@ priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, mut
     match told { .Ok(x) => { l.got = .Some(x); settle(mut issues, "${q.name}$REPORT", "") }, .Err(e) => settle(mut issues, "${q.name}$REPORT", e.why) }
 }
 
+priv const DOWNLOADER: str = " downloader"
+
+/// What the page and servmon say of a client that takes too long.
+pub const SLOW: str = "slow to answer; it gets nothing new until it does"
+
 /// Brings all links up to date. Returns the first trouble, "" when all is well.
+/// A client that is only slow keeps its session and its last list, and is an issue instead of trouble for the first hour.
 priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut issues: Vec<Issue>, now: u64, hurry: bool) -> str
     needs { http.Client, std.sys.Clock, std.sys.Process } {
-    for l in n.links { if (try client_named(c, l.name)) is .Err(_) { settle(mut issues, "${l.name}$REPORT", "") } }
+    for l in n.links { if (try client_named(c, l.name)) is .Err(_) { settle(mut issues, "${l.name}$REPORT", ""); settle(mut issues, "${l.name}$DOWNLOADER", "") } }
     n.links.retain({ l => (try client_named(c, l.name)) is .Ok(_) })
     let trouble = ""
     n.held = []
@@ -474,18 +512,27 @@ priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut i
         if n.links[k].ok || now >= n.links[k].again_at {
             let r: Result<(), Oops> = try refresh(q, mut n.links[k], mut s, mut refused, mut issues, now, hurry)
             match r {
-                .Ok(_) => { n.links[k].ok = true; n.links[k].ok_at = now; n.links[k].problem = ""; n.links[k].fails_n = 0 },
+                .Ok(_) => { n.links[k].ok = true; n.links[k].ok_at = now; n.links[k].problem = ""; n.links[k].fails_n = 0; n.links[k].slow_since = 0; settle(mut issues, "${q.name}$DOWNLOADER", "") },
                 .Err(e) => {
+                    // The wait itself can take a minute, so the pause starts here.
+                    let t = now_s()
                     n.links[k].ok = false
-                    n.links[k].sid = ""
-                    n.links[k].held = []
                     n.links[k].problem = e.why.clone()
+                    if is_late(e.why) {
+                        if n.links[k].slow_since == 0 { n.links[k].slow_since = now }
+                        if t < n.links[k].slow_since + 3600 { n.links[k].problem = SLOW.clone() } else { n.links[k].problem = "no answer for more than an hour" }
+                    } else {
+                        n.links[k].slow_since = 0
+                        n.links[k].sid = ""
+                        n.links[k].held = []
+                    }
+                    settle(mut issues, "${q.name}$DOWNLOADER", if n.links[k].problem == SLOW { SLOW } else { "" })
                     n.links[k].fails_n += 1
-                    n.links[k].again_at = now + std.num.min<u64>(10 * n.links[k].fails_n, 60)
+                    n.links[k].again_at = t + std.num.min<u64>(10 * n.links[k].fails_n, 60)
                 },
             }
         }
-        if !n.links[k].ok && trouble.is_empty() { trouble = "${q.name}: ${n.links[k].problem}" }
+        if !n.links[k].ok && n.links[k].problem != SLOW && trouble.is_empty() { trouble = "${q.name}: ${n.links[k].problem}" }
         for h in n.links[k].held { n.held.push(h.clone()) }
     }
     meter_reports(mut n.links)
@@ -532,7 +579,8 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             if cfg.clients.is_empty() { ready = cfg.grab || cfg.remove; net = Net {}; fail Oops { why: "no downloader is set up (Settings)" } }
             // Announces go first, so the slow seedbox report waits for them.
             problem = gather(cfg, mut net, mut s, mut refused, mut issues, now, !inbox.is_empty())
-            let all_ok = problem.is_empty()
+            let all_ok = true
+            for l in net.links { if !l.ok { all_ok = false } }
             let before = s.watch.clone()
             s.watch = watch(before, net.held, now)
             // A client that does not answer keeps its clocks.

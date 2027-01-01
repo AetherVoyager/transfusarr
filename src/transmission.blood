@@ -11,7 +11,7 @@ priv fn tr_send(q: Client, sid: str, body: str) -> http.ClientResponse needs { h
     let req = http.ClientRequest.post(rpc_url(q.url)).with_json_body(body)
     if !q.user.is_empty() || !q.pass.is_empty() { req = (move req).with_header("Authorization", basic(q.user, q.pass)) catch { _ => fail Oops { why: "bad request" } } }
     if !sid.is_empty() { req = (move req).with_header("X-Transmission-Session-Id", sid) catch { _ => fail Oops { why: "bad request" } } }
-    send("Transmission", move req)?
+    send("Transmission", (move req).with_timeout(secs(PATIENCE_S)))?
 }
 
 /// The `arguments` of the answer.

@@ -10,10 +10,20 @@ pub fn secs(total: u64) -> http.ClientTimeout {
     http.ClientTimeout { connect_ms: 10_000, headers_ms: total * 1000, total_ms: total * 1000, idle_ms: total * 1000 }
 }
 
+/// How every "it did not answer in time" ends, so that a busy program is not taken for a missing one.
+pub const LATE: str = "no answer in time"
+
+pub fn is_late(why: str) -> bool { why.ends_with(LATE) }
+
+/// A connection that was made, but brought no answer in time.
+pub fn ran_out(kind: http.RequestError) -> bool {
+    match kind { .Timeout { phase } => phase != http.TimeoutPhase.Connect, _ => false }
+}
+
 pub fn send(what: str, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Oops } {
     let limited = (move req).with_max_response_bytes(MAX_REPLY)
     try { http.Client.execute(limited)? } catch {
-        http.ClientError.Request { method: _, url: _, kind: _ } => fail Oops { why: "$what: no connection" },
+        http.ClientError.Request { method: _, url: _, kind } => fail Oops { why: if ran_out(kind) { "$what: $LATE" } else { "$what: no connection" } },
         http.ClientError.Response { method: _, url: _, status, headers: _, body: _, kind: _ } => fail Oops { why: "$what: bad reply ($status)" },
     }
 }

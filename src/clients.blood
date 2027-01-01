@@ -3,6 +3,9 @@ namespace transfusarr
 
 pub fn kind_title(kind: str) -> str { match kind { "transmission" => "Transmission", "deluge" => "Deluge", _ => "qBittorrent" } }
 
+/// How long a client may take to answer. On a busy disk it can freeze for a while and then carry on.
+pub const PATIENCE_S: u64 = 60
+
 /// Signs in; what it returns goes along with every other call.
 pub fn client_login(q: Client) -> str needs { http.Client } fails { Oops } {
     match q.kind { "transmission" => tr_login(q)?, "deluge" => de_login(q)?, _ => qbit_login(q)? }

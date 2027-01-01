@@ -30,6 +30,31 @@ test "the brake starts at the limit and spreads the rest over a week" {
     assert transfusarr.is_off(0, 256) && !transfusarr.is_off(256, 256) && !transfusarr.is_off(110, 100) && transfusarr.is_off(200, 100)
 }
 
+priv fn on(h: transfusarr.Held) -> transfusarr.Held { transfusarr.Held { client: "box", ..h.clone() } }
+
+test "only downloads that move hold up new ones" {
+    let hour: u64 = 3600
+    let s = transfusarr.State { watch: [transfusarr.Watch { hash: "a", left: 5, since: 100 }, transfusarr.Watch { hash: "b", left: 5, since: 100 + 2 * hour }] }
+    let all: Vec<transfusarr.Held> = [on(held("a", 0, 5)), on(held("b", 0, 5)), on(held("c", 9, 0)), held("d", 0, 5)]
+    let now = 100 + 2 * hour
+    // a stands still, c is done, d is in another client.
+    assert transfusarr.active(s, all, "box", ["blu"], now, now) == 1
+    assert transfusarr.active(s, [on(transfusarr.Held { state: "pausedDL", ..held("e", 0, 5) })], "box", ["blu"], now, now) == 0
+    assert transfusarr.active(s, [on(transfusarr.Held { state: "queuedDL", ..held("e", 0, 5) })], "box", ["blu"], now, now) == 1
+    // A grab counts until the client has listed its torrents again.
+    s.grabs = [transfusarr.Grab { at: now - 60, tracker: "blu", id: "1", name: "x", size: 5, live: true }, transfusarr.Grab { at: now - 60, tracker: "other", id: "2", name: "y", size: 5, live: true }]
+    assert transfusarr.active(s, all, "box", ["blu"], now - 61, now) == 2
+    assert transfusarr.active(s, all, "box", ["blu"], now, now) == 1
+}
+
+test "slow is not the same as gone" {
+    assert transfusarr.ran_out(http.RequestError.Timeout { phase: http.TimeoutPhase.Header })
+    assert transfusarr.ran_out(http.RequestError.Timeout { phase: http.TimeoutPhase.Total })
+    assert !transfusarr.ran_out(http.RequestError.Timeout { phase: http.TimeoutPhase.Connect })
+    assert !transfusarr.ran_out(http.RequestError.Connect { detail: "refused" })
+    assert transfusarr.is_late("qBittorrent: ${transfusarr.LATE}") && !transfusarr.is_late("qBittorrent: no connection")
+}
+
 test "stuck means no progress, and only nearly empty ones are dropped" {
     let mb: u64 = 1_048_576
     let w = transfusarr.watch([], [held("a", 0, 990 * mb)], 1000)

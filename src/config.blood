@@ -36,6 +36,8 @@ pub struct Limits {
     /// A download without progress for this long is reported as stuck.
     pub stuck_h: u64 = 24
     pub stale_min: u64 = 10
+    /// Nothing new is grabbed for a client that is still downloading this many. 0 = no limit.
+    pub max_active: u64 = 0
 }
 
 /// One UNIT3D tracker: what to grab from it and when its torrents may go.
