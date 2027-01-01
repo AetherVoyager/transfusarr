@@ -37,7 +37,7 @@ Check that your tracker allows automation before you use it.
 | Transmission 3.00 or later | Remote access (RPC). An address ending in `/rpc` is used as it is, for seedboxes that put it elsewhere |
 | Deluge 2 or later | Its Web UI, and the Label plugin switched on |
 
-You can add several, and choose for each tracker which one gets its torrents, or let it share them all: each release then goes to one of them, the least busy one with room. If one is down, the others go on. The upload limits under General count all of them together, as for downloaders on one plan. A downloader with a plan of its own can get its own upload limit, and then no longer counts there. Transmission and Deluge were tested with versions 4.1.5 and 2.2.0 in containers, not yet on a real seedbox.
+You can add several, and choose for each tracker which one gets its torrents, or let it share them all: each release then goes to one of them, the one with the highest priority that has room. Those with the same priority take turns. If one is down, the others go on. The upload limits under General count all of them together, as for downloaders on one plan. A downloader with a plan of its own can get its own upload limit, and then no longer counts there. Transmission and Deluge were tested with versions 4.1.5 and 2.2.0 in containers, not yet on a real seedbox.
 
 ### Trackers
 

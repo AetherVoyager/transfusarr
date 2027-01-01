@@ -135,19 +135,20 @@ priv fn choose(c: Config, t: Tracker, s: State, n: Net, size: u64, now: u64, ask
     let able: Vec<u64> = []
     if t.spread { for k in 0..n.links.len() { if n.links[k].ok { able.push(k) } } } else { able.push(first) }
     let from = if now > 86_400 { now - 86_400 } else { 0 }
-    let free: Vec<(u64, u64, u64)> = []
+    let free: Vec<Taker> = []
     let no = ""
     for k in able {
         let name = n.links[k].name.clone()
-        let limits = limits_of(c, client_named(c, name)?)
+        let q = client_named(c, name)?
+        let limits = limits_of(c, q)
         let have = running(c, s, n, k, now)
         let hold = if !asked && limits.max_active > 0 && have >= limits.max_active { "still downloading $have, your limit is ${limits.max_active} at once" } else { "" }
         if has_room(usage_of(n, k), limits, pending(s, n.held, plan_mates(n, k), now), size, now) is .No { why } { hold = why.clone() }
-        if hold.is_empty() { free.push((k, have, sent_since(s, name, from))); continue }
+        if hold.is_empty() { free.push(Taker { at: k, priority: q.priority, running: have, got: sent_since(s, name, from) }); continue }
         if !no.is_empty() { no.push("; ") }
         no.push(if able.len() > 1 { "$name: $hold" } else { hold })
     }
-    (lightest(free), no)
+    (pick(free), no)
 }
 
 /// For the Releases page: where a release went, when that was not clear beforehand.

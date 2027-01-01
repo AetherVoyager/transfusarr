@@ -19,6 +19,8 @@ pub struct Client {
     /// Its own plan, as in `Limits`. Both 0: it counts towards the limits all clients share.
     pub max_upload_30d_gb: u64 = 0
     pub cap_30d_gb: u64 = 0
+    /// For trackers that share all clients: the highest number that can take a release gets it.
+    pub priority: u64 = 0
 }
 
 /// How the one client was saved up to 0.2.5; `carry_over` moves it into `clients`.
@@ -64,7 +66,7 @@ pub struct Tracker {
     pub max_per_day: u64 = 0
     /// Name of the client that gets its torrents. Empty: the first one.
     pub client: str = ""
-    /// Each release goes to whichever client is least busy and has room; `client` then has no say.
+    /// Each release goes to the client with the highest priority that has room, the least busy one among equals; `client` then has no say.
     pub spread: bool = false
     /// 200 = uploaded twice the torrent's size.
     pub ratio_pct: u64 = 200

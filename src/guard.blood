@@ -58,15 +58,26 @@ pub fn change_plan(mut s: State, name: str, from: str, to: str) {
     if from == name { set_slowed(mut s, from, false) }
 }
 
-/// Of several clients that could take a release: the one with the fewest downloads running, then the one that got
-/// the fewest bytes in the last 24 hours. Each entry is the client's place, its downloads and those bytes.
-pub fn lightest(all: Vec<(u64, u64, u64)>) -> Option<u64> {
-    let best: Option<(u64, u64, u64)> = .None
+/// A client that could take a release. `at` is its place in the net.
+@derive(Copy)
+pub struct Taker {
+    pub at: u64
+    pub priority: u64 = 0
+    /// Downloads running, and bytes it got in the last 24 hours.
+    pub running: u64 = 0
+    pub got: u64 = 0
+}
+
+/// Who gets the release: the highest priority, then the fewest downloads running, then the fewest bytes lately.
+pub fn pick(all: Vec<Taker>) -> Option<u64> {
+    let best: Option<Taker> = .None
     for x in all {
-        let better = if best is .Some(b) { x.1 < b.1 || (x.1 == b.1 && x.2 < b.2) } else { true }
+        let better = if best is .Some(b) {
+            if x.priority != b.priority { x.priority > b.priority } else if x.running != b.running { x.running < b.running } else { x.got < b.got }
+        } else { true }
         if better { best = .Some(x) }
     }
-    if best is .Some(b) { .Some(b.0) } else { .None }
+    if best is .Some(b) { .Some(b.at) } else { .None }
 }
 
 /// Bytes sent to one client since `from`.

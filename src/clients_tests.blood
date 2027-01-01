@@ -201,11 +201,16 @@ test "upload days belong to the downloader that made them" {
     assert transfusarr.month_without(s, ["b"]) == 80 && transfusarr.month_without(s, []) == 85
 }
 
-test "a release goes to the least busy downloader" {
-    assert transfusarr.lightest([]) is .None
-    assert transfusarr.lightest([(0, 1, 0), (1, 0, 900)]) == .Some(1)
-    assert transfusarr.lightest([(0, 0, 900), (1, 0, 5)]) == .Some(1)
-    assert transfusarr.lightest([(0, 0, 5), (1, 0, 5)]) == .Some(0)
+test "a release goes to the highest priority, then to the least busy downloader" {
+    let a = transfusarr.Taker { at: 0 }
+    let b = transfusarr.Taker { at: 1 }
+    assert transfusarr.pick([]) is .None
+    assert transfusarr.pick([transfusarr.Taker { running: 1, ..a }, transfusarr.Taker { got: 900, ..b }]) == .Some(1)
+    assert transfusarr.pick([transfusarr.Taker { got: 900, ..a }, transfusarr.Taker { got: 5, ..b }]) == .Some(1)
+    assert transfusarr.pick([a, b]) == .Some(0)
+    // Priority comes before how busy each one is, in whatever order they are listed.
+    assert transfusarr.pick([a, transfusarr.Taker { priority: 2, running: 3, got: 900, ..b }]) == .Some(1)
+    assert transfusarr.pick([transfusarr.Taker { priority: 2, running: 3, ..a }, transfusarr.Taker { priority: 1, ..b }]) == .Some(0)
     let g = transfusarr.Grab { at: 1000, tracker: "demo", id: "1", name: "n", size: 5, live: true, client: "a" }
     let s = transfusarr.State { grabs: [g.clone(), transfusarr.Grab { client: "b", size: 9, ..g.clone() }] }
     assert transfusarr.sent_since(s, "a", 1000) == 5 && transfusarr.sent_since(s, "b", 1001) == 0
@@ -218,8 +223,11 @@ test "a tracker can share all downloaders" {
     let c = transfusarr.Config { limits: transfusarr.Limits {}, clients: [a.clone(), transfusarr.Client { name: "b", ..a.clone() }], trackers: [transfusarr.Tracker { name: "demo", url: "https://t.example", client: "a" }] }
     let _ = transfusarr.apply(mut c, 13, "demo", [("url", "https://t.example"), ("poll_min", "1"), ("client", "*")])?
     assert c.trackers[0].spread && c.trackers[0].client == "a"
-    let _ = transfusarr.apply(mut c, 12, "b", [("url", "http://127.0.0.1:1"), ("cap_30d_gb", "1000"), ("max_upload_30d_gb", "900")])?
-    assert c.clients[1].cap_30d_gb == 1000 && c.clients[1].max_upload_30d_gb == 900
+    let _ = transfusarr.apply(mut c, 12, "b", [("url", "http://127.0.0.1:1"), ("cap_30d_gb", "1000"), ("max_upload_30d_gb", "900"), ("priority", "7")])?
+    assert c.clients[1].priority == 7 && c.clients[0].priority == 0
+    // A form without the field leaves it alone.
+    let _ = transfusarr.apply(mut c, 12, "b", [("url", "http://127.0.0.1:1")])?
+    assert c.clients[1].priority == 7 && c.clients[1].cap_30d_gb == 1000 && c.clients[1].max_upload_30d_gb == 900
     let _ = transfusarr.apply(mut c, 34, "a", [])?
     assert !c.trackers[0].spread && transfusarr.client_of(c, c.trackers[0]) is .Some(x) && x.name == "b"
     assert transfusarr.check_config(c) is .None

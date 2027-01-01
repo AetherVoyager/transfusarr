@@ -572,7 +572,7 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
         let now_in = if client_of(c, t) is .Some(q) { q.name.clone() } else { "" }
         h.push("<label>Downloader<select name='client'><option value='*'${if t.spread { " selected" } else { "" }}>Share among all</option>")
         for q in c.clients { h.push("<option value='${esc(q.name)}'${if !t.spread && q.name == now_in { " selected" } else { "" }}>${esc(q.name)}</option>") }
-        h.push("</select><small>For new torrents; those it already has stay where they are. Shared: each release goes to the least busy one with room</small></label>")
+        h.push("</select><small>For new torrents; those it already has stay where they are. Shared: each release goes to the one with the highest priority that has room</small></label>")
     }
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
@@ -604,6 +604,7 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
     h.push(input("Address", "url", "text", q.url, "https://, or http:// on this machine or your own network"))
     if q.kind != "deluge" { h.push(input("User", "user", "text", q.user, "")) }
     h.push(input("Password", "pass", "password", "", if q.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }))
+    if c.clients.len() > 1 { h.push(input("Priority", "priority", "number", "${q.priority}", "For trackers that share all downloaders: the highest number with room goes first. Equal numbers take turns")) }
     if c.clients.len() > 1 || !plan_of(q).is_empty() {
         h.push(input("Its own plan's 30-day upload (GB)", "cap_30d_gb", "number", "${q.cap_30d_gb}", "For a downloader with a plan of its own. 0 in both: it shares the limits under General"))
         h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${q.max_upload_30d_gb}", "From here its uploads are slowed to stay within its plan"))
@@ -780,6 +781,7 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             c.clients[at].url = url
             c.clients[at].user = get(f, "user")
             if !get(f, "pass").is_empty() { c.clients[at].pass = get(f, "pass") }
+            if !get(f, "priority").is_empty() { c.clients[at].priority = num(f, "priority", 1000)? }
             if !get(f, "cap_30d_gb").is_empty() { c.clients[at].cap_30d_gb = num(f, "cap_30d_gb", 1_000_000)? }
             if !get(f, "max_upload_30d_gb").is_empty() { c.clients[at].max_upload_30d_gb = num(f, "max_upload_30d_gb", 1_000_000)? }
             "/settings?tab=client&saved=1"
