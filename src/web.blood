@@ -40,11 +40,13 @@ pub fn split_words(s: str) -> Vec<str> {
 
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
 pub const VERSION: str = "0.3.0"
+/// Goes up when the styles or icons change between versions, because browsers keep them for a week.
+priv const LOOK: str = "1"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
 
-priv fn icon(name: str) -> str { "<svg class='i' aria-hidden='true'><use href='/assets/icons.svg#$name'/></svg>" }
+priv fn icon(name: str) -> str { "<svg class='i' aria-hidden='true'><use href='/assets/icons.svg?v=$VERSION-$LOOK#$name'/></svg>" }
 
 /// Headers for every page: nothing may load from, be framed by or be sent to another site.
 priv fn page(status: u16, move h: str) -> http.Response {
@@ -56,7 +58,7 @@ priv fn page(status: u16, move h: str) -> http.Response {
 }
 
 priv fn head(title: str) -> str {
-    "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='theme-color' content='#0a0a0a'><title>${esc(title)} - Transfusarr</title><link rel='icon' href='/assets/logo.svg' type='image/svg+xml'><link rel='preload' href='/assets/openmono-regular-latin.woff2' as='font' type='font/woff2' crossorigin><link rel='stylesheet' href='/assets/app.css?v=$VERSION'>"
+    "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='theme-color' content='#0a0a0a'><title>${esc(title)} - Transfusarr</title><link rel='icon' href='/assets/logo.svg' type='image/svg+xml'><link rel='preload' href='/assets/openmono-regular-latin.woff2' as='font' type='font/woff2' crossorigin><link rel='stylesheet' href='/assets/app.css?v=$VERSION-$LOOK'>"
 }
 
 priv fn notice(kind: str, text: str) -> str {
@@ -73,7 +75,7 @@ priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Respo
         h.push("<script src='/assets/app.js?v=$VERSION' defer></script><noscript><meta http-equiv='refresh' content='${live + 10}'></noscript>")
     }
     h.push("</head><body>$INK<header><div class='wrap'><a class='logo' href='/'><img src='/assets/logo.svg' alt=''>Transfusarr</a><nav aria-label='Pages'>")
-    for n in [("Dashboard", "/", "dashboard"), ("Releases", "/releases", "releases"), ("Filters", "/filters", "filters"), ("Stats", "/stats", "stats"), ("Settings", "/settings", "settings"), ("Log", "/logs", "log")] {
+    for n in [("Dashboard", "/", "dashboard"), ("Torrents", "/torrents", "torrents"), ("Releases", "/releases", "releases"), ("Filters", "/filters", "filters"), ("Stats", "/stats", "stats"), ("Settings", "/settings", "settings"), ("Log", "/logs", "log")] {
         let on = if n.0 == tab { " class='on' aria-current='page'" } else { "" }
         h.push("<a href='${n.1}'$on>${icon(n.2)}${n.0}</a>")
     }
@@ -131,6 +133,24 @@ priv fn release_rows(rels: Vec<Rel>, only: str, most: u64, now: u64) -> str {
     h
 }
 
+/// What Transfusarr did lately. Skipped releases are left out: there are far more of them, and the Releases page has them.
+priv fn activity(rels: Vec<Rel>, most: u64, now: u64) -> str {
+    let h = "<ul class='rows'>"
+    let shown: u64 = 0
+    let n = rels.len()
+    for k in 0..n {
+        let r = rels[n - 1 - k].clone()
+        if shown >= most { break }
+        if r.status == "skipped" { continue }
+        shown += 1
+        let why = if r.why.is_empty() { "" } else { "<span>${esc(r.why)}</span>" }
+        h.push("<li data-key='${r.at}-${esc(r.tracker)}-${esc(r.name)}-${esc(r.status)}'><div><div class='name'>${esc(r.name)}</div><div class='meta'><span>${ago(r.at, now)}</span><span>${gb(r.size)}</span>$why</div></div><div class='side'><span class='stamp ${esc(r.status)}'>${esc(r.status)}</span></div></li>")
+    }
+    if shown == 0 { return "<p class='dim'>Nothing grabbed yet. <a href='/releases'>See what was skipped and why</a></p>" }
+    h.push("</ul><p><a href='/releases'>All releases</a></p>")
+    h
+}
+
 /// "0.42" for the page's CSS.
 pub fn part(now: u64, whole: u64) -> str {
     if whole == 0 { return "1" }
@@ -153,21 +173,75 @@ priv fn state_words(state: str) -> str {
     }
 }
 
-priv fn held_row(s: State, c: Option<Config>, t: Held, now: u64) -> str {
-    let need: u64 = 0
-    let due = false
-    if c is .Some(x) { for k in x.trackers { if k.name == t.category { need = k.days * 86_400 + k.extra_h * 3600; due = may_remove(k, t) is .Yes } } }
-    let where = if c is .Some(x) && x.clients.len() > 1 { "<span>${esc(t.client)}</span>" } else { "" }
+/// "2 d 4 h"
+pub fn span_words(s: u64) -> str {
+    if s < 3600 { return "less than 1 h" }
+    if s < 86_400 { return "${s / 3600} h" }
+    "${s / 86_400} d ${s % 86_400 / 3600} h"
+}
+
+/// What a finished download still has to do.
+pub fn duty(c: Option<Config>, h: Held) -> str {
+    let seeded = "seeded ${span_words(h.seeded_s)}"
+    let .Some(t) = tracker_of(c, h) else { return "$seeded, its tracker is not in the settings" }
+    let .Some(left) = days_left(c, h) else { return "$seeded, required days not set" }
+    if phase(c, h) == "done" { return seeded }
+    let goal = "ratio ${ratio(t.ratio_pct)}"
+    if left == 0 { return if t.rule == "both" && ratio_pct(h) < t.ratio_pct { "$seeded, until $goal" } else { seeded } }
+    match t.rule {
+        "either" => "$seeded, ${span_words(left)} to go or $goal",
+        "both" => "$seeded, ${span_words(left)} to go and $goal",
+        _ => "$seeded, ${span_words(left)} to go",
+    }
+}
+
+/// How full a torrent's bar is: the download first, then the required days.
+priv fn filled(c: Option<Config>, t: Held) -> str {
+    if t.left > 0 { return part(t.size - std.num.min<u64>(t.left, t.size), t.size) }
+    if days_left(c, t) is .Some(left) { part(t.seeded_s, t.seeded_s + left) } else { "0" }
+}
+
+priv fn bar(c: Option<Config>, t: Held) -> str {
+    let done = if t.left == 0 && (days_left(c, t) ?? 1) == 0 { " done" } else { "" }
+    "<div class='vein$done'><i data-flow='t-${esc(t.hash)}' style='--part:${filled(c, t)}'></i></div>"
+}
+
+/// A word of warning about one torrent, if there is any.
+priv fn caution(s: State, c: Option<Config>, t: Held, now: u64) -> str {
     let idle = idle_h(s.watch, t.hash, now)
-    let extra = if t.left > 0 && idle >= 1 { "<span class='warn'>no progress for $idle h</span>" } else if due && !others_seed(t) { "<span class='warn'>waiting for another seeder</span>" } else if t.up_limit > 0 { "<span class='warn'>slowed</span>" } else { "" }
+    if t.left > 0 && idle >= 1 { "<span class='warn'>no progress for $idle h</span>" }
+    else if phase(c, t) == "done" && !others_seed(t) { "<span class='warn'>waiting for another seeder</span>" }
+    else if t.up_limit > 0 { "<span class='warn'>slowed</span>" }
+    else { "" }
+}
+
+/// Which tracker it is from, and which downloader holds it when there are several.
+priv fn held_by(c: Option<Config>, t: Held) -> str {
+    let where = if c is .Some(x) && x.clients.len() > 1 { "<span>${esc(t.client)}</span>" } else { "" }
+    "<span>${esc(t.category)}</span>$where"
+}
+
+/// Every torrent as a table, as torrent clients show them.
+priv fn torrent_line(s: State, c: Option<Config>, t: Held, now: u64) -> str {
     let kept = s.keep.contains(t.hash)
-    let (word, on, cls, tip) = if kept { ("Kept", "0", " on", "Let Transfusarr remove it again") } else { ("Keep", "1", "", "Never remove it automatically") }
-    let days = "${t.seeded_s / 86_400} d ${t.seeded_s % 86_400 / 3600} h"
-    let (fill, words) = if t.left > 0 { (part(t.size - std.num.min<u64>(t.left, t.size), t.size), "${gb(t.left)} to go") }
-        else if need == 0 { ("0", "seeded $days") }
-        else { (part(t.seeded_s, need), "seeded $days of ${need / 86_400} d ${need % 86_400 / 3600} h") }
-    let done = if t.left == 0 && need > 0 && t.seeded_s >= need { " done" } else { "" }
-    "<li data-key='${esc(t.hash)}'><div><div class='name'>${esc(t.name)}</div><div class='meta'><span>${gb(t.size)}</span><span>ratio ${ratio(ratio_pct(t))}</span><span>$words</span><span>${esc(t.category)}</span>$where<span>${state_words(t.state)}</span>$extra</div></div><div class='side'><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip'>${icon("keep")}$word</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove'>${icon("remove")}Remove</a></div><div class='vein$done'><i data-flow='t-${esc(t.hash)}' style='--part:$fill'></i></div></li>"
+    let (word, on, cls, tip) = if kept { ("Kept", "0", " on", "Kept: let Transfusarr remove it again") } else { ("Keep", "1", "", "Never remove it automatically") }
+    let stage = phase(c, t)
+    let far = if t.left > 0 { "${if t.size == 0 { 0 } else { (t.size - std.num.min<u64>(t.left, t.size)) * 100 / t.size }}%, ${gb(t.left)} to go" } else { "seeded ${span_words(t.seeded_s)}" }
+    let goal = if tracker_of(c, t) is .Some(k) && (k.rule == "both" || k.rule == "either") { "ratio ${ratio(k.ratio_pct)}" } else { "" }
+    let rest = if stage == "downloading" { "<span class='dim'>not yet</span>" } else if stage == "done" { "<span class='ok'>may go</span>" }
+        else if days_left(c, t) is .Some(left) {
+            let days = if left == 0 { "" } else { span_words(left) }
+            if tracker_of(c, t) is .Some(k) && !goal.is_empty() && ratio_pct(t) < k.ratio_pct { if days.is_empty() { goal } else { "$days ${if k.rule == "both" { "and" } else { "or" }} $goal" } } else if days.is_empty() { "<span class='dim'>checking</span>" } else { days }
+        }
+        else { "<span class='warn'>days not set</span>" }
+    "<tr data-key='${esc(t.hash)}'><td class='what'>${esc(t.name)}<div class='meta'>${held_by(c, t)}${caution(s, c, t, now)}</div></td><td data-th='Size'>${gb(t.size)}</td><td class='far' data-th='Progress'>${bar(c, t)}<small>$far</small></td><td class='state' data-th='Status'>${state_words(t.state)}</td><td data-th='Ratio'>${ratio(ratio_pct(t))}</td><td data-th='Uploaded'>${gb(t.uploaded)}</td><td data-th='Time left'>$rest</td><td class='does'><div><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip' aria-label='$word ${esc(t.name)}'>${icon("keep")}</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove' title='Remove' aria-label='Remove ${esc(t.name)}'>${icon("remove")}</a></div></td></tr>"
+}
+
+priv fn torrent_table(s: State, c: Option<Config>, some: Vec<Held>, now: u64) -> str {
+    let h = "<div class='scroll'><table class='torrents'><thead><tr><th>Name</th><th>Size</th><th>Progress</th><th>Status</th><th>Ratio</th><th>Uploaded</th><th>Time left</th><th></th></tr></thead><tbody>"
+    for t in some { h.push(torrent_line(s, c, t, now)) }
+    h.push("</tbody></table></div>")
+    h
 }
 
 /// The question before a removal, with what the user should know.
@@ -183,9 +257,9 @@ priv fn remove_page(l: Live, c: Config, hash: str) -> str {
             }
         }
         if h.left == 0 && !others_seed(h) { warn.push("<p class='bad'>No other seeder is known. Without you the torrent may die.</p>") }
-        return "<div class='panel'><h2>${esc(h.name)}</h2><p>${gb(h.size)}, ratio ${ratio(ratio_pct(h))}, seeded ${h.seeded_s / 86_400} d ${h.seeded_s % 86_400 / 3600} h</p>$warn<p>The torrent and its files are deleted from the disk. This cannot be undone.</p><div class='row' style='margin-top:1.3rem'><form method='post' action='/torrent/remove'><input type='hidden' name='hash' value='${esc(h.hash)}'><button>${icon("remove")}Delete torrent and files</button></form><a href='/'>Cancel</a></div></div>"
+        return "<div class='panel'><h2>${esc(h.name)}</h2><p>${gb(h.size)}, ratio ${ratio(ratio_pct(h))}, seeded ${h.seeded_s / 86_400} d ${h.seeded_s % 86_400 / 3600} h</p>$warn<p>The torrent and its files are deleted from the disk. This cannot be undone.</p><div class='row' style='margin-top:1.3rem'><form method='post' action='/torrent/remove'><input type='hidden' name='hash' value='${esc(h.hash)}'><button>${icon("remove")}Delete torrent and files</button></form><a href='/torrents'>Cancel</a></div></div>"
     }
-    "<p>That torrent is no longer there. <a href='/'>Back to the dashboard</a></p>"
+    "<p>That torrent is no longer there. <a href='/torrents'>Back to the torrents</a></p>"
 }
 
 /// Upload per hundredth of the size: 222 means 2.22 GB per GB.
@@ -220,6 +294,59 @@ priv const DROP: str = "M100 6C84 58 12 104 12 170a88 80 0 0 0 176 0C188 104 116
 
 priv fn disk_words(u: Usage) -> str { if u.used == 0 { "${gb(u.quota)} free" } else { "${gb(u.used)} used of ${gb(u.quota)}" } }
 
+/// All torrents, or those of one phase.
+priv fn torrents(l: Live, c: Option<Config>, show: str, now: u64) -> str {
+    if l.held.is_empty() { return "<p class='dim'>No torrents from Transfusarr yet.</p>" }
+    let auto = if c is .Some(x) { x.remove } else { false }
+    let h = "<div class='tabs'>"
+    let some: Vec<Held> = []
+    for g in [("", "All"), ("downloading", "Downloading"), ("seeding", "Seeding"), ("done", "Done")] {
+        let on = if g.0 == show { " class='on' aria-current='page'" } else { "" }
+        let n = if g.0.is_empty() { l.held.len() } else { in_phase(c, l.held, g.0).len() }
+        h.push("<a href='/torrents?show=${g.0}'$on>${g.1} ($n)</a>")
+        if !g.0.is_empty() && (show.is_empty() || show == g.0) { for t in in_phase(c, l.held, g.0) { some.push(t.clone()) } }
+    }
+    h.push("</div>")
+    if show == "done" { h.push(if auto { "<p class='dim'>They have met their rule. Transfusarr removes them as soon as another seeder is known, except the ones you keep.</p>" } else { "<p class='dim'>They have met their rule, so you can remove them. Transfusarr does not, because removing is off.</p>" }) }
+    if some.is_empty() { h.push("<p class='dim'>None right now.</p>") } else { h.push(torrent_table(l.state, c, some, now)) }
+    h
+}
+
+/// The dashboard's short version: how many, what is arriving, and what is free to go next.
+priv fn torrents_in_short(l: Live, c: Option<Config>, now: u64) -> str {
+    let h = "<section><h2>Torrents</h2>"
+    if l.held.is_empty() { h.push("<p class='dim'>No torrents from Transfusarr yet.</p></section>"); return h }
+    h.push("<ul class='counts'>")
+    for p in ["downloading", "seeding", "done"] { h.push("<li><a href='/torrents?show=$p'><b>${in_phase(c, l.held, p).len()}</b> $p</a></li>") }
+    h.push("</ul>")
+    h.push(short_rows("Downloading now", c, in_phase(c, l.held, "downloading")))
+    h.push(short_rows("Sending now", c, sending(c, l.held)))
+    h.push(short_rows("Next to finish seeding", c, in_phase(c, l.held, "seeding")))
+    h.push("</section>")
+    h
+}
+
+/// Torrents that will not mend by waiting, with their buttons.
+priv fn trouble(l: Live, c: Option<Config>, now: u64) -> str {
+    let bad: Vec<Held> = []
+    for t in l.held { if needs_look(l.state, t, now) { bad.push(t.clone()) } }
+    if bad.is_empty() { "" } else { "<section><h2>Needs a look</h2>${torrent_table(l.state, c, bad, now)}</section>" }
+}
+
+priv fn short_rows(title: str, c: Option<Config>, some: Vec<Held>) -> str {
+    if some.is_empty() { return "" }
+    let h = "<h3>$title</h3><ul class='rows'>"
+    for i in 0..std.num.min<u64>(some.len(), 3) { h.push(short_row(c, some[i])) }
+    h.push("</ul>")
+    h
+}
+
+/// One torrent without buttons: its name, what it waits for, and how far it is.
+priv fn short_row(c: Option<Config>, t: Held) -> str {
+    let words = if t.left > 0 { "${gb(t.left)} of ${gb(t.size)} to go" } else { duty(c, t) }
+    "<li data-key='${esc(t.hash)}'><div><div class='name'>${esc(t.name)}</div><div class='meta'><span>$words</span><span>ratio ${ratio(ratio_pct(t))}</span></div></div>${bar(c, t)}</li>"
+}
+
 priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let cap: u64 = if c is .Some(x) { x.limits.cap_30d_gb } else { 0 }
     let up = l.uploaded ?? 0
@@ -247,18 +374,20 @@ priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
         let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what it would take" }
         let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
         h.push("<dt>Grabbing</dt><dd>$g</dd><dt>Removing</dt><dd>$r</dd>")
+        let from = if now > 86_400 { now - 86_400 } else { 0 }
+        let used = ""
+        for t in x.trackers {
+            if !t.enabled { continue }
+            let of = if t.max_per_day == 0 { "no daily limit" } else { "at most ${t.max_per_day}" }
+            used.push("<dd>${esc(t.name)}: ${grabs_since(l.state, t.name, from)} grabbed, $of</dd>")
+        }
+        if !used.is_empty() { h.push("<dt>Last 24 hours</dt>$used") }
     }
     h.push("</dl><ul class='counts'>")
     for t in [("grabbed", l.state.grabbed), ("skipped", l.state.skipped), ("removed", l.state.removed), ("failed", l.state.failed)] {
         h.push("<li><a href='/releases?status=${t.0}'><b>${t.1}</b> ${t.0}</a></li>")
     }
-    h.push("</ul></div></div><section><h2>Seeding</h2>")
-    if l.held.is_empty() { h.push("<p class='dim'>No torrents from Transfusarr yet.</p>") } else {
-        h.push("<ul class='rows'>")
-        for t in l.held { h.push(held_row(l.state, c, t, now)) }
-        h.push("</ul>")
-    }
-    h.push("</section><section><h2>Latest releases</h2>${release_rows(l.state.rels, "", 8, now)}</section>")
+    h.push("</ul></div></div>${trouble(l, c, now)}<div class='halves'>${torrents_in_short(l, c, now)}<section><h2>Latest activity</h2>${activity(l.state.rels, 6, now)}</section></div>")
     h
 }
 
@@ -747,8 +876,8 @@ pub fn is_own_page(site_header: str, origin: str, host: str) -> bool {
 /// The button's order, the page to show next, and what to say meanwhile.
 pub fn command(route: u32, name: str, f: Vec<(str, str)>) -> Option<(Cmd, str, str)> {
     match route {
-        20 => if is_hash(get(f, "hash")) { .Some((Cmd.Keep { hash: get(f, "hash"), on: get(f, "on") == "1" }, "/", "")) } else { .None },
-        21 => if is_hash(get(f, "hash")) { .Some((Cmd.Drop { hash: get(f, "hash") }, "/", "")) } else { .None },
+        20 => if is_hash(get(f, "hash")) { .Some((Cmd.Keep { hash: get(f, "hash"), on: get(f, "on") == "1" }, "/torrents", "")) } else { .None },
+        21 => if is_hash(get(f, "hash")) { .Some((Cmd.Drop { hash: get(f, "hash") }, "/torrents", "")) } else { .None },
         22 => if is_number(get(f, "id")) { .Some((Cmd.Grab { tracker: get(f, "tracker"), id: get(f, "id") }, "/releases", "")) } else { .None },
         26 => .Some((Cmd.TestClient { name: "", form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
         23 => .Some((Cmd.TestClient { name: name.clone(), form: f.clone() }, "/settings?tab=client&wait=1", "Testing...")),
@@ -788,6 +917,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
         b.add(.Get, "/stats", 6)?
         b.add(.Get, "/torrent/{hash}/remove", 7)?
         b.add(.Get, "/assets/{file}", 8)?
+        b.add(.Get, "/torrents", 9)?
         b.add(.Get, "/login", 40)?
         b.add(.Get, "/setup", 41)?
         b.add(.Post, "/filters/{name}", 10)?
@@ -922,6 +1052,10 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
                 .Ok(c) => shell("Dashboard", "Dashboard", 10, l, "${first_steps(c)}${dashboard(l, .Some(c), now)}"),
                 .Err(_) => shell("Dashboard", "Dashboard", 10, l, dashboard(l, .None, now)),
             },
+            9 => match cfg {
+                .Ok(c) => shell("Torrents", "Torrents", 10, l, torrents(l, .Some(c), get(query, "show"), now)),
+                .Err(_) => shell("Torrents", "Torrents", 10, l, torrents(l, .None, get(query, "show"), now)),
+            },
             3 => {
                 let only = get(query, "status")
                 let h = "<div class='tabs'>"
@@ -938,7 +1072,7 @@ pub layer Web(hub: std.sync.Shared<std.sync.Mutex<Live>>): http.App needs { std.
                 .Err(e) => shell("Settings", "Settings", 0, l, notice("bad", esc(e.why))),
                 .Ok(c) => match id {
                     1 => shell("Filters", "Filters", 0, l, filters(c)),
-                    7 => shell("Remove this torrent?", "Dashboard", 0, l, remove_page(l, c, name)),
+                    7 => shell("Remove this torrent?", "Torrents", 0, l, remove_page(l, c, name)),
                     2 => {
                         for t in c.trackers { if t.name == name { return shell("Filter for $name", "Filters", 0, l, "$saved${filter_form(t)}") } }
                         http.Response.text(404, "No such tracker\n")

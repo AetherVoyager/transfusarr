@@ -146,6 +146,54 @@ pub fn judge(h: Health, now: u64) -> (u8, str) {
     (std.num.min<u8>(h.level, 2), h.msg.clone())
 }
 
+// ---- torrents ----
+
+/// The tracker a torrent came from, if it is still in the settings.
+pub fn tracker_of(c: Option<Config>, h: Held) -> Option<Tracker> {
+    if c is .Some(x) { for t in x.trackers { if t.name == h.category { return .Some(t.clone()) } } }
+    .None
+}
+
+/// Where a torrent stands: "downloading", "seeding" or "done" (its rule is met, so it may go).
+pub fn phase(c: Option<Config>, h: Held) -> str {
+    if h.left > 0 { return "downloading" }
+    if tracker_of(c, h) is .Some(t) && may_remove(t, h) is .Yes { "done" } else { "seeding" }
+}
+
+/// Seconds of seeding until the required days and the extra hours are over. None: the days are not known.
+pub fn days_left(c: Option<Config>, h: Held) -> Option<u64> {
+    let .Some(t) = tracker_of(c, h) else { return .None }
+    if t.days == 0 { return .None }
+    let need = t.days * 86_400 + t.extra_h * 3600
+    .Some(if h.seeded_s >= need { 0 } else { need - h.seeded_s })
+}
+
+/// The torrents of one phase, the ones closest to the end of their days first.
+pub fn in_phase(c: Option<Config>, held: Vec<Held>, which: str) -> Vec<Held> {
+    let rest: Vec<(u64, Held)> = []
+    for h in held { if phase(c, h) == which { rest.push((days_left(c, h) ?? 1_000_000_000, h.clone())) } }
+    rest.sort_by({ a, b => a.0.cmp(b.0) })
+    let out: Vec<Held> = []
+    for r in rest { out.push(r.1.clone()) }
+    out
+}
+
+/// Torrents someone is downloading from us right now. Only qBittorrent tells these from the ones that just wait.
+pub fn sending(c: Option<Config>, held: Vec<Held>) -> Vec<Held> {
+    let out: Vec<Held> = []
+    let .Some(x) = c else { return out }
+    for h in held {
+        if h.state != "uploading" { continue }
+        for q in x.clients { if q.name == h.client && q.kind == "qbittorrent" { out.push(h.clone()) } }
+    }
+    out
+}
+
+/// Something is wrong and will not mend by waiting.
+pub fn needs_look(s: State, h: Held, now: u64) -> bool {
+    h.state == "error" || h.state == "missingFiles" || (h.left > 0 && idle_h(s.watch, h.hash, now) >= 1)
+}
+
 // ---- stats ----
 
 pub struct Group {
