@@ -95,8 +95,13 @@ priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, n
 }
 
 /// Hands a torrent to the client. True when it was sent but not confirmed in time: the grab counts, and it is not sent twice.
-priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str, mut s: State, now: u64) -> bool needs { http.Client } fails { Oops } {
-    let late = client_add(q, sid, file, tracker)?
+priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str, id: str, mut s: State, now: u64) -> bool needs { http.Client } fails { Oops } {
+    let r: Result<bool, Oops> = try client_add(q, sid, file, tracker)
+    if r is .Err(e) && !is_late(e.why) {
+        s.tried.retain({ x => now < x.at + 3600 })
+        s.tried.push(Tried { at: now, client: q.name.clone(), tracker: tracker.clone(), id: id.clone() })
+    }
+    let late = r?
     let hash = info_hash(file)
     if late && q.kind != "qbittorrent" && !hash.is_empty() { s.sent.push(Sent { at: now, client: q.name.clone(), tracker: tracker.clone(), hash: hash }) }
     late
@@ -130,10 +135,15 @@ priv fn running(c: Config, s: State, n: Net, k: u64, now: u64) -> u64 {
 
 /// The client that gets this release and its place in the net, or why none can take it now.
 /// `asked`: the user wants it, so the number of downloads does not matter.
-priv fn choose(c: Config, t: Tracker, s: State, n: Net, size: u64, now: u64, asked: bool) -> (Option<u64>, str) fails { Oops } {
+priv fn choose(c: Config, t: Tracker, s: State, n: Net, id: str, size: u64, now: u64, asked: bool) -> (Option<u64>, str) fails { Oops } {
     let (_, first) = link_for(c, t, n)?
     let able: Vec<u64> = []
     if t.spread { for k in 0..n.links.len() { if n.links[k].ok { able.push(k) } } } else { able.push(first) }
+    let before = if t.spread { tried_on(s, t.name, id, now) } else { "" }
+    if (try client_named(c, before)) is .Ok(_) {
+        able.retain({ k => n.links[k].name == before })
+        if able.is_empty() { return (.None, "$before may have got it already, and does not answer") }
+    }
     let from = if now > 86_400 { now - 86_400 } else { 0 }
     let free: Vec<Taker> = []
     let no = ""
@@ -167,7 +177,7 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
         mark_seen(mut s, at, i.id)
         return
     }
-    let (chosen, hold) = choose(c, t, s, n, i.size, now, false)?
+    let (chosen, hold) = choose(c, t, s, n, i.id, i.size, now, false)?
     let .Some(k) = chosen else {
         // Stays unseen: it is taken later if room appears while still listed.
         let key = "room ${t.name} ${i.id}"
@@ -181,7 +191,7 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
         let done: Result<(), Oops> = try {
             let file = torrent_file(i)?
             sending = true
-            late = hand_over(q, n.links[k].sid, file, t.name, mut s, now)?
+            late = hand_over(q, n.links[k].sid, file, t.name, i.id, mut s, now)?
         }
         if done is .Err(e) {
             // Too slow before it got the torrent: that is no failed try, the release stays for later.
@@ -365,10 +375,10 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, n: Net)
             let i = release(t, id)?
             if i.id != id || !i.link.starts_with("${home(t)}/") { fail Oops { why: "the tracker returned another release" } }
             let now = now_s()
-            let (chosen, no) = choose(c, t, s, n, i.size, now, true)?
+            let (chosen, no) = choose(c, t, s, n, i.id, i.size, now, true)?
             let .Some(k) = chosen else { fail Oops { why: no } }
             let q = client_named(c, n.links[k].name)?
-            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name, mut s, now)?
+            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name, i.id, mut s, now)?
             record(mut s, t.name, i, "grabbed", sent_to(t, q, if late { "chosen by you; $UNCONFIRMED" } else { "chosen by you" }), "you", now)
             if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
             add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true, client: q.name.clone() })
@@ -520,8 +530,9 @@ pub fn uploaded_30d(links: Vec<Link>, own: u64) -> u64 {
 /// Fills in what each link's plan uploaded in the last 30 days.
 pub fn share_out(mut links: Vec<Link>, s: State) {
     meter_reports(mut links)
-    let own: Vec<str> = []
-    for l in links { if !l.plan.is_empty() { own.push(l.plan.clone()) } }
+    // A removed client's upload was not on the shared plan either.
+    let own = s.apart.clone()
+    for l in links { own.retain({ x => x != l.name }); if !l.plan.is_empty() { own.push(l.plan.clone()) } }
     let shared = uploaded_30d(links, month_without(s, own))
     for k in 0..links.len() {
         links[k].up = if links[k].plan.is_empty() { shared } else if links[k].report.is_empty() { month_of(s, links[k].plan) + links[k].meter.extra } else { total(links[k].meter) }
@@ -620,8 +631,8 @@ priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut i
     for q in c.clients {
         let k = n.links.len()
         for i in 0..n.links.len() { if n.links[i].name == q.name { k = i } }
-        if k == n.links.len() { n.links.push(Link { name: q.name.clone(), plan: plan_of(q) }) }
-        change_plan(mut s, q.name, n.links[k].plan, plan_of(q))
+        if k == n.links.len() { n.links.push(Link { name: q.name.clone() }) }
+        follow_plan(mut s, q.name, plan_of(q))
         if n.links[k].who != who(q) { n.links[k] = Link { name: q.name.clone(), who: who(q) } }
         n.links[k].plan = plan_of(q)
         if n.links[k].ok || now >= n.links[k].again_at {
@@ -650,7 +661,9 @@ priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut i
         if !n.links[k].ok && n.links[k].problem != SLOW && trouble.is_empty() { trouble = "${q.name}: ${n.links[k].problem}" }
         for h in n.links[k].held { n.held.push(h.clone()) }
     }
-    s.slowed.retain({ x => (try client_named(c, x)) is .Ok(_) })
+    let names: Vec<str> = []
+    for q in c.clients { names.push(q.name.clone()) }
+    forget_plans(mut s, names)
     share_out(mut n.links, s)
     trouble
 }
