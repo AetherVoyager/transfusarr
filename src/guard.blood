@@ -84,6 +84,18 @@ pub fn idle_h(w: Vec<Watch>, hash: str, now: u64) -> u64 {
     0
 }
 
+/// Downloads that keep one client busy: what it is fetching, and grabs it may not have listed yet.
+/// One without progress for an hour does not count, or a dead torrent would hold up all others.
+/// `listed` is when the client last told its torrents; `of` are the trackers whose torrents it gets.
+pub fn active(s: State, held: Vec<Held>, client: str, of: Vec<str>, listed: u64, now: u64) -> u64 {
+    let n: u64 = 0
+    for h in held {
+        if h.client == client && (is_fetching(h) || h.state == "queuedDL") && idle_h(s.watch, h.hash, now) == 0 { n += 1 }
+    }
+    for g in s.grabs { if g.live && of.contains(g.tracker) && g.at + 30 >= listed && g.at + 600 > now { n += 1 } }
+    n
+}
+
 /// A dead download: 3 days without progress and less than 5% fetched, below UNIT3D's 10% hit-and-run line.
 pub fn may_drop(h: Held, idle: u64) -> bool {
     is_ours(h) && is_fetching(h) && idle >= 72 && h.size >= 100 && h.left <= h.size && h.size - h.left < h.size / 20

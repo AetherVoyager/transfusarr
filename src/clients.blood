@@ -3,6 +3,9 @@ namespace transfusarr
 
 pub fn kind_title(kind: str) -> str { match kind { "transmission" => "Transmission", "deluge" => "Deluge", _ => "qBittorrent" } }
 
+/// How long a client may take to answer. On a busy disk it can freeze for a while and then carry on.
+pub const PATIENCE_S: u64 = 60
+
 /// Signs in; what it returns goes along with every other call.
 pub fn client_login(q: Client) -> str needs { http.Client } fails { Oops } {
     match q.kind { "transmission" => tr_login(q)?, "deluge" => de_login(q)?, _ => qbit_login(q)? }
@@ -15,8 +18,15 @@ pub fn client_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails
     v
 }
 
-pub fn client_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+/// True when the torrent was sent, but the client did not confirm it in time: once it goes on, it will take it.
+/// Running out of time before that is a failure, and the torrent can be sent again.
+pub fn client_add(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { http.Client } fails { Oops } {
     match q.kind { "transmission" => tr_add(q, sid, file, tracker)?, "deluge" => de_add(q, sid, file, tracker)?, _ => qbit_add(q, sid, file, tracker)? }
+}
+
+/// Makes sure that a torrent sent without a confirmation has its label. False while it is not there.
+pub fn client_claim(q: Client, sid: str, hash: str, tracker: str) -> bool needs { http.Client } fails { Oops } {
+    match q.kind { "transmission" => tr_claim(q, sid, hash, tracker)?, "deluge" => de_claim(q, sid, hash, tracker)?, _ => true }
 }
 
 /// Deletes one torrent and its files.

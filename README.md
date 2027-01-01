@@ -20,6 +20,7 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 - **Grabs fast.** Where a tracker announces on IRC or Matrix, it grabs within seconds. Everywhere else it checks the tracker's list every few minutes.
 - **Protects your account.** A torrent goes only after the site's required seeding days, plus a safety margin you choose.
 - **Stays within your plan.** Near your 30-day upload limit it stops grabbing and slows its own uploads. Slow torrents still count as seeding.
+- **Patient with slow seedboxes.** A downloader that freezes on a busy disk is shown as slow, not as lost, and gets nothing new until it answers. You can also limit how many downloads run at once.
 - **Watches the disk.** It never takes a release that would not fit.
 - **Leaves your torrents alone.** It only touches what it added itself, marked with a tag (qBittorrent) or a label (Transmission, Deluge).
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.

@@ -79,7 +79,7 @@ priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Respo
     }
     h.push("</nav><form method='post' action='/logout'><button class='quiet small' title='Sign out'>${icon("out")}Sign out</button></form></div></header><main class='wrap'$every><h1>${esc(title)}</h1>")
     if !l.result.is_empty() { h.push(notice("", esc(l.result))) }
-    if !l.problem.is_empty() { h.push(notice("bad", esc(l.problem))) }
+    if !l.problem.is_empty() { h.push(notice(if l.problem.ends_with(SLOW) { "" } else { "bad" }, esc(l.problem))) }
     h.push(body)
     h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.</footer></body></html>")
     page(200, move h)
@@ -448,8 +448,9 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
     let n = esc(q.name)
     let is = ClientNow { name: "" }
     for x in l.clients { if x.name == q.name { is = x.clone() } }
-    let bad = !is.problem.is_empty()
-    let (state, cls) = if bad { ("trouble", " failed") } else if is.at == 0 { ("connecting", " waiting") } else { ("connected", " listening") }
+    let slow = is.problem == SLOW
+    let bad = !is.problem.is_empty() && !slow
+    let (state, cls) = if slow { ("slow", " waiting") } else if bad { ("trouble", " failed") } else if is.at == 0 { ("connecting", " waiting") } else { ("connected", " listening") }
     let h = "<details class='item' id='c-$n'${if bad { " open" } else { "" }}><summary><span class='name'>$n</span><span class='stamp$cls'>$state</span><span class='meta'><span>${kind_title(q.kind)}</span><span>${esc(q.url)}</span>"
     if !q.user.is_empty() { h.push("<span>user ${esc(q.user)}</span>") }
     if is.at > 0 {
@@ -461,6 +462,7 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
     }
     h.push("</span></summary>")
     if bad { h.push("<p class='bad'>${esc(is.problem)}</p>") }
+    if slow { h.push("<p class='dim'>It takes more than $PATIENCE_S seconds to answer, often because its disk is busy. Running downloads go on; new ones wait.</p>") }
     h.push("<form method='post' action='/settings/client/$n'><div class='fields'>")
     h.push(input("Address", "url", "text", q.url, "https://, or http:// on this machine or your own network"))
     if q.kind != "deluge" { h.push(input("User", "user", "text", q.user, "")) }
@@ -530,6 +532,7 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
             h.push(input("Your plan's 30-day upload (GB)", "cap_30d_gb", "number", "${c.limits.cap_30d_gb}", "0 means no limit"))
             h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${c.limits.max_upload_30d_gb}", "From here uploads are slowed to stay within the plan. 0 means no limit"))
             h.push(input("Report a stuck download after (hours)", "stuck_h", "number", "${c.limits.stuck_h}", "After 72 hours, one below 5% is removed"))
+            h.push(input("Downloads at once, per downloader", "max_active", "number", "${c.limits.max_active}", "New releases wait until one is done. For a slow disk, 1 or 2. 0 means no limit"))
             h.push("</div></div><button>Save settings</button></form>")
         },
     }
@@ -625,6 +628,7 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             c.limits.max_upload_30d_gb = num(f, "max_upload_30d_gb", 1_000_000)?
             c.limits.cap_30d_gb = num(f, "cap_30d_gb", 1_000_000)?
             c.limits.stuck_h = num(f, "stuck_h", 10_000)?
+            if !get(f, "max_active").is_empty() { c.limits.max_active = num(f, "max_active", 1000)? }
             "/settings?tab=app&saved=1"
         },
         12 => {

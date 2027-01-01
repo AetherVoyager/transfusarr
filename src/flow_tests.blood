@@ -78,7 +78,9 @@ test "page escapes names" {
 test "forms change only what they should" {
     let c = transfusarr.Config { clients: [transfusarr.Client { name: "box", url: "http://127.0.0.1:1", pass: "old" }], limits: transfusarr.Limits {}, trackers: [transfusarr.Tracker { name: "demo", url: "https://t.example", token: "tok" }] }
     let _ = transfusarr.apply(mut c, 11, "", [("grab", "1"), ("min_free_gb", "50"), ("max_upload_30d_gb", "200"), ("cap_30d_gb", "250"), ("stuck_h", "24")])?
-    assert c.grab && !c.remove && c.limits.min_free_gb == 50
+    assert c.grab && !c.remove && c.limits.min_free_gb == 50 && c.limits.max_active == 0
+    let _ = transfusarr.apply(mut c, 11, "", [("grab", "1"), ("min_free_gb", "50"), ("max_upload_30d_gb", "200"), ("cap_30d_gb", "250"), ("stuck_h", "24"), ("max_active", "2")])?
+    assert c.limits.max_active == 2
     let _ = transfusarr.apply(mut c, 12, "box", [("url", "http://127.0.0.1:1/"), ("user", "u"), ("pass", "")])?
     assert c.clients[0].pass == "old" && c.clients[0].user == "u"
     let _ = transfusarr.apply(mut c, 10, "demo", [("min_gb", "1"), ("max_gb", "9"), ("max_per_day", "2"), ("must", " 1080p, ,WEB "), ("never", ""), ("days", "7"), ("extra_h", "12"), ("ratio", "2.05"), ("rule", "both")])?
