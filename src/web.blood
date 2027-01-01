@@ -41,7 +41,7 @@ pub fn split_words(s: str) -> Vec<str> {
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
 pub const VERSION: str = "0.4.1"
 /// Goes up when the styles or icons change between versions, because browsers keep them for a week.
-priv const LOOK: str = "2"
+priv const LOOK: str = "3"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
@@ -84,7 +84,7 @@ priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Respo
     if !l.result.is_empty() { h.push(notice("", esc(l.result))) }
     if !l.problem.is_empty() { h.push(notice(if l.problem.ends_with(SLOW) { "" } else { "bad" }, esc(l.problem))) }
     h.push(body)
-    h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.<button id='motion' class='quiet small' type='button' hidden></button></footer></body></html>")
+    h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.</footer><button id='top' class='quiet' type='button' hidden>${icon("up")}Top</button></body></html>")
     page(200, move h)
 }
 
@@ -285,10 +285,11 @@ priv fn stats(l: Live) -> str {
     let kinds: Vec<Group> = []
     for d in l.state.done { tally(mut sizes, size_group(d.size), d.size, d.uploaded); tally(mut kinds, kind_group(d.name), d.size, d.uploaded) }
     for h in l.held { if h.left == 0 { tally(mut sizes, size_group(h.size), h.size, h.uploaded); tally(mut kinds, kind_group(h.name), h.size, h.uploaded) } }
-    if sizes.is_empty() { return "<p>Nothing to compare yet. After a couple of weeks this page shows which sizes and resolutions earn the most upload.</p>" }
+    let all = "<p class='dim'>Since the start: ${l.state.grabbed} grabbed, ${l.state.skipped} skipped, ${l.state.removed} removed, ${l.state.failed} failed.</p>"
+    if sizes.is_empty() { return "$all<p>Nothing to compare yet. After a couple of weeks this page shows which sizes and resolutions earn the most upload.</p>" }
     sizes.sort_by({ a, b => earned(b.size, b.uploaded).cmp(earned(a.size, a.uploaded)) })
     kinds.sort_by({ a, b => earned(b.size, b.uploaded).cmp(earned(a.size, a.uploaded)) })
-    "<p class='dim' style='margin-bottom:2rem'>What each gigabyte of disk earned in upload, counting every finished torrent, also the ones already removed.</p>${group_rows("By size", sizes)}${group_rows("By resolution", kinds)}"
+    "$all<p class='dim' style='margin-bottom:2rem'>What each gigabyte of disk earned in upload, counting every finished torrent, also the ones already removed.</p>${group_rows("By size", sizes)}${group_rows("By resolution", kinds)}"
 }
 
 priv const DROP: str = "M100 6C84 58 12 104 12 170a88 80 0 0 0 176 0C188 104 116 58 100 6Z"
@@ -441,10 +442,10 @@ pub fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
     let live = if sending(c, l.held).is_empty() { "" } else { " live" }
     let h = "<div class='pulse'><div class='vessel$live' aria-hidden='true'><svg width='0' height='0' style='position:absolute'><clipPath id='drop'><path d='$DROP'/></clipPath></svg>${vessel("upload", fill)}</div><div><p class='figure' data-count>${gb(up)}</p><p class='lead'>$of</p>$slowed<ul class='counts'>"
-    for t in [("grabbed", l.state.grabbed), ("skipped", l.state.skipped), ("removed", l.state.removed), ("failed", l.state.failed)] {
-        h.push("<li><a href='/releases?status=${t.0}'><b data-count>${t.1}</b> ${t.0}</a></li>")
+    for t in ["grabbed", "skipped", "removed", "failed"] {
+        h.push("<li><a href='/releases?status=$t'><b data-count>${lately(l.state, t, now)}</b> $t</a></li>")
     }
-    h.push("</ul></div><dl class='facts'>")
+    h.push("<li class='dim'>last 24 hours</li></ul></div><dl class='facts'>")
     if c is .Some(x) {
         let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what it would take" }
         let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
@@ -735,6 +736,7 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
             h.push(input("Report a stuck download after (hours)", "stuck_h", "number", "${c.limits.stuck_h}", "After 72 hours, one below 5% is removed"))
             h.push(input("Downloads at once, per downloader", "max_active", "number", "${c.limits.max_active}", "New releases wait until one is done. For a slow disk, 1 or 2. 0 means no limit"))
             h.push("</div></div><button>Save settings</button></form>")
+            h.push("<div class='panel' style='margin-top:1.5rem'><h2>Animations</h2><p class='dim'>For this browser only. They follow your system's setting until you change it here.</p><p><button id='motion' class='quiet' type='button' hidden></button></p></div>")
         },
     }
     h
