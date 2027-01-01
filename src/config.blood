@@ -16,6 +16,9 @@ pub struct Client {
     /// Path of an ssh config with a host "seedbox" that prints `quota -w` and Pulsed Media's traffic file.
     /// Empty: free space and upload come from the client itself. Only settable in this file.
     pub usage_ssh: str = ""
+    /// Its own plan, as in `Limits`. Both 0: it counts towards the limits all clients share.
+    pub max_upload_30d_gb: u64 = 0
+    pub cap_30d_gb: u64 = 0
 }
 
 /// How the one client was saved up to 0.2.5; `carry_over` moves it into `clients`.
@@ -61,6 +64,8 @@ pub struct Tracker {
     pub max_per_day: u64 = 0
     /// Name of the client that gets its torrents. Empty: the first one.
     pub client: str = ""
+    /// Each release goes to whichever client is least busy and has room; `client` then has no say.
+    pub spread: bool = false
     /// 200 = uploaded twice the torrent's size.
     pub ratio_pct: u64 = 200
     /// The tracker's required seeding days. 0 = not set: nothing is ever removed.
@@ -136,6 +141,8 @@ pub struct Grab {
     pub name: str
     pub size: u64
     pub live: bool = false
+    /// The client that got it. Empty in grabs from before it was noted.
+    pub client: str = ""
 }
 
 /// One line of the Releases page.
@@ -165,6 +172,8 @@ pub struct Seen {
 pub struct Day {
     pub day: u64
     pub up: u64
+    /// Name of the client. Empty: from before it was noted.
+    pub of: str = ""
 }
 
 /// A torrent that is gone, kept for the Stats page.
@@ -205,14 +214,16 @@ pub struct State {
     /// The one client's all-time upload, as saved up to 0.2.5.
     pub all_time: u64 = 0
     pub counters: Vec<Counter> = []
-    /// What all clients together uploaded on each day.
+    /// What each client uploaded on each day.
     pub days: Vec<Day> = []
     /// Hashes the user wants to keep: transfusarr never removes these by itself.
     pub keep: Vec<str> = []
     pub done: Vec<Done> = []
     pub watch: Vec<Watch> = []
-    /// True while transfusarr's upload limits are in place.
+    /// True while transfusarr's upload limits are in place for the clients that share a plan.
     pub braked: bool = false
+    /// The same for clients with a plan of their own, by name.
+    pub slowed: Vec<str> = []
     pub seen: Vec<Seen> = []
     pub grabs: Vec<Grab> = []
     pub sent: Vec<Sent> = []

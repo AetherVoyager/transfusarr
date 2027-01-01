@@ -348,8 +348,16 @@ priv fn short_row(c: Option<Config>, t: Held) -> str {
 }
 
 priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
-    let cap: u64 = if c is .Some(x) { x.limits.cap_30d_gb } else { 0 }
+    let (_, cap) = all_plans(l.plans)
     let up = l.uploaded ?? 0
+    // With one plan the big figure says it all.
+    let each = ""
+    let braked = ""
+    for p in l.plans {
+        if l.plans.len() > 1 { each.push("<dd>${esc(plan_title(p.name))}: ${of_cap(p.up, p.cap_gb)}${if p.slowed { ", <span class='warn'>slowed</span>" } else { "" }}</dd>") }
+        if p.slowed { if !braked.is_empty() { braked.push(", ") }; braked.push(plan_title(p.name)) }
+    }
+    if !each.is_empty() { each = "<dt>Upload in 30 days</dt>$each" }
     let disk = ""
     for x in l.clients {
         if !disk.is_empty() { disk.push("</dd><dd>") }
@@ -358,9 +366,9 @@ priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     }
     if disk.is_empty() { disk = "not known yet" }
     let of = if cap == 0 { "uploaded in the last 30 days" } else { "of $cap GB uploaded in the last 30 days" }
-    let slowed = if l.state.braked { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "" }
+    let slowed = if braked.is_empty() { "" } else if l.plans.len() == 1 { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "<p class='warn'>The brake is on for ${esc(braked)}: uploads are slowed to stay within the plan.</p>" }
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
-    let h = "<div class='pulse'><div class='vessel' aria-hidden='true'><svg viewBox='0 0 200 256'><defs><clipPath id='drop'><path d='$DROP'/></clipPath></defs><path class='glass' d='$DROP'/><g clip-path='url(#drop)'><g class='level' data-flow='upload' style='--fill:$fill'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/></g></g></svg></div><div><p class='figure'>${gb(up)}</p><p class='lead'>$of</p>$slowed<dl class='facts'><dt>Disk</dt><dd>$disk</dd><dt>Announces</dt>"
+    let h = "<div class='pulse'><div class='vessel' aria-hidden='true'><svg viewBox='0 0 200 256'><defs><clipPath id='drop'><path d='$DROP'/></clipPath></defs><path class='glass' d='$DROP'/><g clip-path='url(#drop)'><g class='level' data-flow='upload' style='--fill:$fill'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/></g></g></svg></div><div><p class='figure'>${gb(up)}</p><p class='lead'>$of</p>$slowed<dl class='facts'><dt>Disk</dt><dd>$disk</dd>$each<dt>Announces</dt>"
     if l.irc.is_empty() && l.rooms.is_empty() { h.push("<dd><span class='warn'>off</span></dd>") }
     for x in l.rooms {
         let is = if x.state == "listening" { "<span class='ok'>listening</span>, last one ${ago(x.heard, now)}" } else { "<span class='warn'>${esc(x.state)}</span>" }
@@ -562,9 +570,9 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
     if c.clients.len() > 1 {
         let now_in = if client_of(c, t) is .Some(q) { q.name.clone() } else { "" }
-        h.push("<label>Downloader<select name='client'>")
-        for q in c.clients { h.push("<option value='${esc(q.name)}'${if q.name == now_in { " selected" } else { "" }}>${esc(q.name)}</option>") }
-        h.push("</select><small>For new torrents; those it already has stay where they are</small></label>")
+        h.push("<label>Downloader<select name='client'><option value='*'${if t.spread { " selected" } else { "" }}>Share among all</option>")
+        for q in c.clients { h.push("<option value='${esc(q.name)}'${if !t.spread && q.name == now_in { " selected" } else { "" }}>${esc(q.name)}</option>") }
+        h.push("</select><small>For new torrents; those it already has stay where they are. Shared: each release goes to the least busy one with room</small></label>")
     }
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
@@ -596,9 +604,13 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
     h.push(input("Address", "url", "text", q.url, "https://, or http:// on this machine or your own network"))
     if q.kind != "deluge" { h.push(input("User", "user", "text", q.user, "")) }
     h.push(input("Password", "pass", "password", "", if q.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }))
+    if c.clients.len() > 1 || !plan_of(q).is_empty() {
+        h.push(input("Its own plan's 30-day upload (GB)", "cap_30d_gb", "number", "${q.cap_30d_gb}", "For a downloader with a plan of its own. 0 in both: it shares the limits under General"))
+        h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${q.max_upload_30d_gb}", "From here its uploads are slowed to stay within its plan"))
+    }
     h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client/$n'>Test, then save</button></div></form>")
     let used = ""
-    if c.clients.len() > 1 { for t in c.trackers { if client_of(c, t) is .Some(x) && x.name == q.name { if !used.is_empty() { used.push(", ") }; used.push(t.name) } } }
+    if c.clients.len() > 1 { for t in c.trackers { if !t.spread && client_of(c, t) is .Some(x) && x.name == q.name { if !used.is_empty() { used.push(", ") }; used.push(t.name) } } }
     if used.is_empty() {
         h.push("<details class='gone' id='gone-c-$n'><summary>Remove this downloader</summary><p>Its address and password are deleted here. Its torrents stay in it, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/client/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details>")
     } else { h.push("<p class='dim'>Gets the torrents of ${esc(used)}.</p>") }
@@ -607,7 +619,7 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
 }
 
 priv fn add_client(first: bool) -> str {
-    let h = "<form class='panel' method='post' action='/settings/add-client'><h2>${if first { "Add your downloader" } else { "Add another downloader" }}</h2><p class='dim'>It is tested first, and saved only if it works.${if first { "" } else { " Afterwards, choose under Trackers which one each tracker uses." }}</p><div class='fields'><label>Program<select name='kind' required><option value=''>Choose</option><option value='qbittorrent'>qBittorrent</option><option value='transmission'>Transmission (3.00 or later)</option><option value='deluge'>Deluge (2 or later)</option></select><small>Deluge needs its Label plugin switched on</small></label>"
+    let h = "<form class='panel' method='post' action='/settings/add-client'><h2>${if first { "Add your downloader" } else { "Add another downloader" }}</h2><p class='dim'>It is tested first, and saved only if it works.${if first { "" } else { " Afterwards, choose under Trackers which one each tracker uses, or let them share." }}</p><div class='fields'><label>Program<select name='kind' required><option value=''>Choose</option><option value='qbittorrent'>qBittorrent</option><option value='transmission'>Transmission (3.00 or later)</option><option value='deluge'>Deluge (2 or later)</option></select><small>Deluge needs its Label plugin switched on</small></label>"
     h.push(input("Address", "url", "text", "", "Of its Web UI, such as http://127.0.0.1:8080. Usual ports: qBittorrent 8080, Transmission 9091, Deluge 8112"))
     h.push(input("User", "user", "text", "", "Deluge has none"))
     h.push(input("Password", "pass", "password", "", ""))
@@ -658,7 +670,7 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
             h.push(check("Remove finished torrents", "remove", c.remove, "On: deletes its own torrents and their files when the rule is met"))
             h.push("</div></div><div class='panel'><h2>Limits</h2><div class='fields'>")
             h.push(input("Keep free on the disk (GB)", "min_free_gb", "number", "${c.limits.min_free_gb}", ""))
-            h.push(input("Your plan's 30-day upload (GB)", "cap_30d_gb", "number", "${c.limits.cap_30d_gb}", "0 means no limit"))
+            h.push(input("Your plan's 30-day upload (GB)", "cap_30d_gb", "number", "${c.limits.cap_30d_gb}", if c.clients.len() > 1 { "0 means no limit. Downloaders with their own limit do not count here" } else { "0 means no limit" }))
             h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${c.limits.max_upload_30d_gb}", "From here uploads are slowed to stay within the plan. 0 means no limit"))
             h.push(input("Report a stuck download after (hours)", "stuck_h", "number", "${c.limits.stuck_h}", "After 72 hours, one below 5% is removed"))
             h.push(input("Downloads at once, per downloader", "max_active", "number", "${c.limits.max_active}", "New releases wait until one is done. For a slow disk, 1 or 2. 0 means no limit"))
@@ -768,13 +780,16 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             c.clients[at].url = url
             c.clients[at].user = get(f, "user")
             if !get(f, "pass").is_empty() { c.clients[at].pass = get(f, "pass") }
+            if !get(f, "cap_30d_gb").is_empty() { c.clients[at].cap_30d_gb = num(f, "cap_30d_gb", 1_000_000)? }
+            if !get(f, "max_upload_30d_gb").is_empty() { c.clients[at].max_upload_30d_gb = num(f, "max_upload_30d_gb", 1_000_000)? }
             "/settings?tab=client&saved=1"
         },
         34 => {
             let _ = client_at(c, name)?
-            for t in c.trackers { if c.clients.len() > 1 && client_of(c, t) is .Some(x) && x.name == name { fail Oops { why: "${t.name} uses it; first choose another downloader for ${t.name}" } } }
+            for t in c.trackers { if c.clients.len() > 1 && !t.spread && client_of(c, t) is .Some(x) && x.name == name { fail Oops { why: "${t.name} uses it; first choose another downloader for ${t.name}" } } }
             for i in 0..c.trackers.len() { if c.trackers[i].client == name { c.trackers[i].client = "" } }
             c.clients.retain({ x => x.name != name })
+            if c.clients.len() < 2 { for i in 0..c.trackers.len() { c.trackers[i].spread = false } }
             "/settings?tab=client&saved=1"
         },
         35 => {
@@ -796,7 +811,10 @@ pub fn apply(mut c: Config, route: u32, name: str, f: Vec<(str, str)>) -> str fa
             if bad_address(probe) is .Some(why) { fail Oops { why: why } }
             if url != c.trackers[i].url && get(f, "token").is_empty() && !c.trackers[i].token.is_empty() { fail Oops { why: "enter the API key again when changing the address" } }
             c.trackers[i].url = url
-            if !get(f, "client").is_empty() { c.trackers[i].client = get(f, "client") }
+            if !get(f, "client").is_empty() {
+                c.trackers[i].spread = get(f, "client") == "*"
+                if !c.trackers[i].spread { c.trackers[i].client = get(f, "client") }
+            }
             if !get(f, "token").is_empty() { c.trackers[i].token = get(f, "token") }
             if !get(f, "days").is_empty() { c.trackers[i].days = num(f, "days", 3650)? }
             c.trackers[i].poll_s = 60 * num(f, "poll_min", 1440)?
