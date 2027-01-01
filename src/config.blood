@@ -220,6 +220,14 @@ pub struct Tried {
     pub id: str
 }
 
+/// How many releases ended one way in one hour, counted from 1 January 1970.
+@derive(std.Json)
+pub struct Tally {
+    pub hour: u64
+    pub status: str
+    pub n: u64
+}
+
 @derive(std.Json)
 pub struct State {
     /// The one client's all-time upload, as saved up to 0.2.5.
@@ -242,6 +250,8 @@ pub struct State {
     pub sent: Vec<Sent> = []
     pub tried: Vec<Tried> = []
     pub rels: Vec<Rel> = []
+    /// What happened in the last 24 hours. The four below count from the start.
+    pub lately: Vec<Tally> = []
     pub skipped: u64 = 0
     pub grabbed: u64 = 0
     pub removed: u64 = 0

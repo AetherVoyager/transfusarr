@@ -9,6 +9,7 @@
 <symbol id="keep" viewBox="0 0 20 20"><path d="M5.5 9V6.500a4.5 4.5 0 0 1 9 0V9M4 9h12v7.500H4V9Z"/></symbol>
 <symbol id="remove" viewBox="0 0 20 20"><path d="M4 5.500h12M8 5.500V3.500h4v2M5.5 5.500l.7 11h7.600l.7-11M8.5 8.500v5M11.5 8.500v5"/></symbol>
 <symbol id="out" viewBox="0 0 20 20"><path d="M8 3.500H4v13h4M8.5 10H17m0 0-3-3m3 3-3 3"/></symbol>
+<symbol id="up" viewBox="0 0 20 20"><path d="M10 16.500v-13m0 0L5 8.500m5-5 5 5"/></symbol>
 <symbol id="ok" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
 <symbol id="alert" viewBox="0 0 20 20"><path d="M10 3 2.5 16.500h15L10 3Zm0 5v4m0 2.200v.1"/></symbol>
 </defs></svg>

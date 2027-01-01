@@ -27,12 +27,14 @@ nav a::after,.tabs a::after{content:"";position:absolute;inset:auto 0 0;height:3
 nav a.on::after,.tabs a.on::after{transform:none}
 nav a:not(.on):hover::after,.tabs a:not(.on):hover::after{transform:scaleX(.35)}
 .tabs{display:flex;gap:1.5rem;overflow-x:auto;scrollbar-width:none;margin-bottom:1.6rem;border-bottom:1px solid var(--line)}
-footer.wrap{margin-top:auto;padding-top:4rem;padding-bottom:2rem;color:var(--dim);font-size:.87rem;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}
-footer p{margin:0 auto 0 0}
+footer.wrap{margin-top:auto;padding-top:4rem;padding-bottom:2rem;color:var(--dim);font-size:.87rem;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1.2rem}
+footer p{margin:0}
 .coffee .brew{fill:var(--red);stroke:none;transform:scaleY(.35);transform-origin:0 16.5px;transition:transform .7s var(--out)}
 .coffee:is(:hover,:focus-visible) .brew{transform:none}
 .coffee:is(:hover,:focus-visible) .steam{animation:steam 1.6s ease-in-out infinite}
 @keyframes steam{0%{transform:translateY(1.5px);opacity:0}50%{opacity:1}100%{transform:translateY(-1.5px);opacity:0}}
+[hidden]{display:none!important}
+#top{position:fixed;z-index:1;right:max(1rem,env(safe-area-inset-right));bottom:max(1rem,env(safe-area-inset-bottom));min-height:2.75rem;box-shadow:0 0 0 1px var(--line),0 .4rem 1.2rem #000a;animation:rise .25s var(--out)}
 
 /* the vessel: fills as the month's upload is used */
 .pulse{display:grid;grid-template-columns:minmax(9rem,13rem) 1fr minmax(0,19rem);gap:clamp(1.5rem,4vw,3.5rem);align-items:center;margin:2.4rem 0 2.8rem}
@@ -175,6 +177,6 @@ pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:an
   .torrents .does div{justify-content:flex-start}.torrents .does .small{padding:.7rem .85rem}
   .rows>li{grid-template-columns:minmax(0,1fr)}.rows .side{justify-content:flex-start}
 }
-/* Animations follow the system, unless the button at the bottom of the page says otherwise. */
+/* Animations follow the system, unless the button in the settings says otherwise. */
 @media(prefers-reduced-motion:reduce){html:not(.moving) *,html:not(.moving) ::before,html:not(.moving) ::after,html:not(.moving)::view-transition-group(*),html:not(.moving)::view-transition-old(*),html:not(.moving)::view-transition-new(*){animation:none!important;transition:none!important}}
 html.still *,html.still ::before,html.still ::after,html.still::view-transition-group(*),html.still::view-transition-old(*),html.still::view-transition-new(*){animation:none!important;transition:none!important}

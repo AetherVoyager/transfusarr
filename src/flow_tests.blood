@@ -195,3 +195,27 @@ test "each tracker has its own Matrix room" {
     let _ = transfusarr.apply(mut c, 17, "two", [])?
     assert !c.trackers[1].matrix.enabled && c.trackers[1].matrix.room == "#r:x"
 }
+
+test "the dashboard counts the last 24 hours" {
+    let hour: u64 = 3600
+    let s = transfusarr.State {}
+    transfusarr.count_lately(mut s, "skipped", 100 * hour)
+    transfusarr.count_lately(mut s, "skipped", 100 * hour + 5)
+    transfusarr.count_lately(mut s, "grabbed", 101 * hour)
+    assert s.lately.len() == 2
+    assert transfusarr.lately(s, "skipped", 123 * hour) == 2 && transfusarr.lately(s, "failed", 123 * hour) == 0
+    // A day later they no longer count, also when nothing new came in.
+    assert transfusarr.lately(s, "skipped", 124 * hour) == 0 && transfusarr.lately(s, "grabbed", 124 * hour) == 1
+    transfusarr.count_lately(mut s, "skipped", 130 * hour)
+    assert s.lately.len() == 1
+}
+
+test "a state from before the hourly counts gets them from its releases" {
+    let r = transfusarr.Rel { at: 90 * 3600, tracker: "demo", name: "A", size: 1, status: "skipped" }
+    let s = transfusarr.State { skipped: 300, rels: [transfusarr.Rel { at: 3600, ..r.clone() }, r.clone(), transfusarr.Rel { status: "grabbed", ..r.clone() }] }
+    transfusarr.recount_lately(mut s)
+    assert transfusarr.lately(s, "skipped", 91 * 3600) == 1 && transfusarr.lately(s, "grabbed", 91 * 3600) == 1
+    // Once it has hours, they are not counted again.
+    transfusarr.recount_lately(mut s)
+    assert transfusarr.lately(s, "skipped", 91 * 3600) == 1 && s.skipped == 300
+}

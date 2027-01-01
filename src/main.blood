@@ -82,10 +82,35 @@ priv fn plan_mates(n: Net, k: u64) -> Vec<str> {
     out
 }
 
+/// Counts one release in its hour, and forgets hours more than a day back.
+pub fn count_lately(mut s: State, status: str, at: u64) {
+    let hour = at / 3600
+    s.lately.retain({ x => x.hour + 24 > hour })
+    for i in 0..s.lately.len() {
+        if s.lately[i].hour == hour && s.lately[i].status == status { s.lately[i].n += 1; return }
+    }
+    s.lately.push(Tally { hour: hour, status: status.clone(), n: 1 })
+}
+
+/// How many releases ended this way in the last 24 hours, to the hour.
+pub fn lately(s: State, status: str, now: u64) -> u64 {
+    let n: u64 = 0
+    for x in s.lately { if x.status == status && x.hour + 24 > now / 3600 { n += x.n } }
+    n
+}
+
+/// A state saved up to 0.4.1 has no hours yet: they are read from the releases it kept.
+pub fn recount_lately(mut s: State) {
+    if !s.lately.is_empty() { return }
+    let rels = s.rels.clone()
+    for r in rels { count_lately(mut s, r.status, r.at) }
+}
+
 /// Adds a line to the Releases page, and to the log.
 priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, now: u64) needs { std.sys.Clock, std.sys.Stdio } {
     let extra = if why.is_empty() { "" } else { ": $why" }
     note(mut s, "$t: $status ${i.name} (${gb(i.size)}, $via)$extra")
+    count_lately(mut s, status, now)
     if status == "skipped" { s.skipped += 1 }
     if status == "grabbed" { s.grabbed += 1 }
     if status == "failed" { s.failed += 1 }
@@ -867,6 +892,7 @@ pub fn main() -> u8 {
         migrate()
         sweep_signins()
         let s = load_state() catch { e => { say(e.why); return 1 } }
+        recount_lately(mut s)
         let gate = Gate { account: load_account() catch { e => { say(e.why); return 1 } } }
         if gate.account is .None {
             gate.code = random_hex(6) catch { e => { say(e.why); return 1 } }
