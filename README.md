@@ -9,7 +9,7 @@ Named after what seeding is: taking some in and giving it back.
 
 Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https://github.com/anomalyco/blood).
 
-<img src="docs/dashboard.jpg" alt="Transfusarr's dashboard: a drop filled to this month's upload, and the torrents being seeded">
+<img src="docs/dashboard.png" alt="Transfusarr's dashboard: a drop filled to this month's upload, then each downloader and tracker, the torrents and the latest activity">
 </div>
 
 > [!WARNING]
@@ -58,7 +58,7 @@ The IRC server must offer TLS 1.3 with a valid certificate. Capybarabr, NordicQu
 
 | Filters | Releases |
 |---|---|
-| <img src="docs/filter.jpg" alt="Filter settings for one tracker"> | <img src="docs/releases.jpg" alt="List of releases with grabbed and skipped stamps"> |
+| <img src="docs/filter.png" alt="Filter settings for one tracker"> | <img src="docs/releases.png" alt="List of releases with grabbed and skipped stamps"> |
 
 ## Install
 
@@ -104,7 +104,7 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 
 A finished torrent also waits until the tracker counts at least one more seeder besides you, so Transfusarr never lets one die. The count comes from the downloader, which refreshes it with each announce to the tracker. If it is not known, the torrent stays.
 
-A download stuck for 72 hours with less than 5% fetched is also removed. **Keep** on the dashboard protects a torrent from all of this.
+A download stuck for 72 hours with less than 5% fetched is also removed. **Keep** on the Torrents page protects a torrent from all of this.
 
 ## Security
 

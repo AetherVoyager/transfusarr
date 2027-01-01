@@ -39,7 +39,7 @@ pub fn split_words(s: str) -> Vec<str> {
 }
 
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
-pub const VERSION: str = "0.4.1"
+pub const VERSION: str = "0.4.2"
 /// Goes up when the styles or icons change between versions, because browsers keep them for a week.
 priv const LOOK: str = "3"
 
