@@ -44,6 +44,8 @@ pub struct Live {
     pub issues: Vec<(str, str)> = []
     /// Uploaded in the last 30 days by all clients together; None until the first numbers arrive.
     pub uploaded: Option<u64> = .None
+    /// The same for each plan.
+    pub plans: Vec<PlanNow> = []
     pub held: Vec<Held> = []
     pub state: State = State {}
 }
@@ -61,7 +63,7 @@ priv fn is_short_name(s: str) -> bool {
     b.len > 0
 }
 
-/// The client that gets this tracker's torrents.
+/// The client that gets this tracker's torrents, unless they are spread over all.
 pub fn client_of(c: Config, t: Tracker) -> Option<Client> {
     for x in c.clients { if t.client.is_empty() || x.name == t.client { return .Some(x.clone()) } }
     .None
@@ -83,6 +85,12 @@ pub fn carry_over(mut c: Config) -> Vec<str> {
     paused
 }
 
+priv fn bad_plan(stop: u64, cap: u64) -> Option<str> {
+    if cap > 0 && stop == 0 { return .Some("with a plan limit set, also set where grabbing stops") }
+    if cap > 0 && cap < stop { return .Some("the plan's upload limit is below the point where grabbing stops") }
+    .None
+}
+
 /// Refuses settings that could misbehave, before anything acts on them.
 pub fn check_config(c: Config) -> Option<str> {
     let boxes: Vec<str> = []
@@ -92,6 +100,11 @@ pub fn check_config(c: Config) -> Option<str> {
         boxes.push(x.name.clone())
         if x.kind != "qbittorrent" && x.kind != "transmission" && x.kind != "deluge" { return .Some("${x.name}: unknown kind of downloader") }
         if !is_near_url(x.url) { return .Some("${x.name}: use https://, or http:// with an address in your own network") }
+        if bad_plan(x.max_upload_30d_gb, x.cap_30d_gb) is .Some(why) { return .Some("${x.name}: $why") }
+        // One report tells the upload of one plan; split over two limits it would count double.
+        if !plan_of(x).is_empty() && !x.usage_ssh.is_empty() {
+            for y in c.clients { if y.name != x.name && y.usage_ssh == x.usage_ssh { return .Some("${x.name} and ${y.name} have the same seedbox report, so they cannot have separate upload limits") } }
+        }
     }
     let names: Vec<str> = []
     for t in c.trackers {
@@ -111,8 +124,7 @@ pub fn check_config(c: Config) -> Option<str> {
         if t.poll_s < 30 { return .Some("${t.name}: check the list at most every 30 seconds") }
         if t.min_gb > t.max_gb { return .Some("${t.name}: smallest size is above the largest") }
     }
-    if c.limits.cap_30d_gb > 0 && c.limits.cap_30d_gb < c.limits.max_upload_30d_gb { return .Some("the plan's upload limit is below the point where grabbing stops") }
-    if c.limits.cap_30d_gb > 0 && c.limits.max_upload_30d_gb == 0 { return .Some("with a plan limit set, also set where grabbing stops") }
+    if bad_plan(c.limits.max_upload_30d_gb, c.limits.cap_30d_gb) is .Some(why) { return .Some(why) }
     if c.limits.stuck_h == 0 { return .Some("the stuck time must be at least 1 hour") }
     .None
 }

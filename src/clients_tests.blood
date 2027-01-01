@@ -136,3 +136,159 @@ test "a seedbox report counts once, whoever did the uploading" {
     links[2].meter.extra = 3
     assert transfusarr.uploaded_30d(links, 500) == 503
 }
+
+test "a downloader with its own plan is counted apart" {
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 1000 }
+    let s = transfusarr.State { days: [transfusarr.Day { day: 9, up: 300, of: "new" }, transfusarr.Day { day: 9, up: 40, of: "old" }] }
+    let links: Vec<transfusarr.Link> = [
+        transfusarr.Link { name: "new", plan: "new", got: .Some(seen), held: [up("a", 10)] },
+        transfusarr.Link { name: "old", report: "/x", got: .Some(seen), held: [up("b", 10)] },
+        transfusarr.Link { name: "late", got: .Some(seen), held: [up("c", 10)] },
+    ]
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 300 && links[1].up == 1000 && links[2].up == 1000
+    // What the own plan uploads does not show in the shared report, nor the other way round.
+    links[0].held = [up("a", 99)]
+    links[1].held = [up("b", 12)]
+    links[2].held = [up("c", 13)]
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 300 && links[1].up == 1005 && links[2].up == 1005
+    // Without a report the shared plan counts its own days only.
+    links[1].report = ""
+    links[1].meter = transfusarr.Meter {}
+    transfusarr.share_out(mut links, s)
+    assert links[1].up == 40
+    // An own plan with a report goes by that, even when it comes first.
+    links[0].report = "/y"
+    links[0].meter = transfusarr.Meter {}
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 1000 && links[1].up == 40
+    links[2].held = [up("c", 50)]
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 1000
+}
+
+test "each downloader goes by its own limits" {
+    let a = transfusarr.Client { name: "a", url: "http://127.0.0.1:1", pass: "x" }
+    let b = transfusarr.Client { name: "b", max_upload_30d_gb: 900, cap_30d_gb: 1000, ..a.clone() }
+    let c = transfusarr.Config { limits: transfusarr.Limits { max_upload_30d_gb: 225, cap_30d_gb: 250, max_active: 1 }, clients: [a.clone(), b.clone()] }
+    assert transfusarr.check_config(c) is .None
+    assert transfusarr.plan_of(a) == "" && transfusarr.plan_of(b) == "b"
+    assert transfusarr.limits_of(c, a).cap_30d_gb == 250 && transfusarr.limits_of(c, b).cap_30d_gb == 1000 && transfusarr.limits_of(c, b).max_active == 1
+    c.clients[1].max_upload_30d_gb = 0
+    assert transfusarr.check_config(c) is .Some(_)
+    c.clients[1].max_upload_30d_gb = 1001
+    assert transfusarr.check_config(c) is .Some(_)
+    // One report cannot be split over two limits.
+    c.clients[1].max_upload_30d_gb = 900
+    c.clients[0].usage_ssh = "/x"
+    assert transfusarr.check_config(c) is .None
+    c.clients[1].usage_ssh = "/x"
+    assert transfusarr.check_config(c) is .Some(_)
+    let p: Vec<transfusarr.PlanNow> = [transfusarr.PlanNow { name: "", up: 3, cap_gb: 250 }, transfusarr.PlanNow { name: "b", up: 4, cap_gb: 1000 }]
+    assert transfusarr.all_plans(p).0 == 7 && transfusarr.all_plans(p).1 == 1250
+    p[0].cap_gb = 0
+    assert transfusarr.all_plans(p).1 == 0
+}
+
+test "upload days belong to the downloader that made them" {
+    // From before the downloader was noted.
+    let s = transfusarr.State { all_time: 500, days: [transfusarr.Day { day: 99, up: 70 }] }
+    assert transfusarr.add_upload(mut s, "a http://x", 510, 100) == 80
+    let _ = transfusarr.add_upload(mut s, "b http://y", 1000, 100)
+    let _ = transfusarr.add_upload(mut s, "b http://y", 1005, 100)
+    assert transfusarr.month_of(s, "a") == 80 && transfusarr.month_of(s, "b") == 5
+    assert transfusarr.month_without(s, ["b"]) == 80 && transfusarr.month_without(s, []) == 85
+}
+
+test "a release goes to the highest priority, then to the least busy downloader" {
+    let a = transfusarr.Taker { at: 0 }
+    let b = transfusarr.Taker { at: 1 }
+    assert transfusarr.pick([]) is .None
+    assert transfusarr.pick([transfusarr.Taker { running: 1, ..a }, transfusarr.Taker { got: 900, ..b }]) == .Some(1)
+    assert transfusarr.pick([transfusarr.Taker { got: 900, ..a }, transfusarr.Taker { got: 5, ..b }]) == .Some(1)
+    assert transfusarr.pick([a, b]) == .Some(0)
+    // Priority comes before how busy each one is, in whatever order they are listed.
+    assert transfusarr.pick([a, transfusarr.Taker { priority: 2, running: 3, got: 900, ..b }]) == .Some(1)
+    assert transfusarr.pick([transfusarr.Taker { priority: 2, running: 3, ..a }, transfusarr.Taker { priority: 1, ..b }]) == .Some(0)
+    let g = transfusarr.Grab { at: 1000, tracker: "demo", id: "1", name: "n", size: 5, live: true, client: "a" }
+    let s = transfusarr.State { grabs: [g.clone(), transfusarr.Grab { client: "b", size: 9, ..g.clone() }] }
+    assert transfusarr.sent_since(s, "a", 1000) == 5 && transfusarr.sent_since(s, "b", 1001) == 0
+    // A grab that says where it went keeps only that one busy.
+    assert transfusarr.active(s, [], "a", [], 1000, 1010) == 1 && transfusarr.active(s, [], "c", ["demo"], 1000, 1010) == 0
+}
+
+test "a tracker can share all downloaders" {
+    let a = transfusarr.Client { name: "a", url: "http://127.0.0.1:1", pass: "x" }
+    let c = transfusarr.Config { limits: transfusarr.Limits {}, clients: [a.clone(), transfusarr.Client { name: "b", ..a.clone() }], trackers: [transfusarr.Tracker { name: "demo", url: "https://t.example", client: "a" }] }
+    let _ = transfusarr.apply(mut c, 13, "demo", [("url", "https://t.example"), ("poll_min", "1"), ("client", "*")])?
+    assert c.trackers[0].spread && c.trackers[0].client == "a"
+    let _ = transfusarr.apply(mut c, 12, "b", [("url", "http://127.0.0.1:1"), ("cap_30d_gb", "1000"), ("max_upload_30d_gb", "900"), ("priority", "7")])?
+    assert c.clients[1].priority == 7 && c.clients[0].priority == 0
+    // A form without the field leaves it alone.
+    let _ = transfusarr.apply(mut c, 12, "b", [("url", "http://127.0.0.1:1")])?
+    assert c.clients[1].priority == 7 && c.clients[1].cap_30d_gb == 1000 && c.clients[1].max_upload_30d_gb == 900
+    let _ = transfusarr.apply(mut c, 34, "a", [])?
+    assert !c.trackers[0].spread && transfusarr.client_of(c, c.trackers[0]) is .Some(x) && x.name == "b"
+    assert transfusarr.check_config(c) is .None
+}
+
+test "the brake follows a downloader to another plan" {
+    let s = transfusarr.State { braked: true }
+    transfusarr.change_plan(mut s, "b", "", "b")
+    assert s.braked && transfusarr.is_slowed(s, "b")
+    s.braked = false
+    transfusarr.change_plan(mut s, "b", "b", "")
+    assert s.braked && s.slowed.is_empty()
+    transfusarr.set_slowed(mut s, "", false)
+    transfusarr.change_plan(mut s, "b", "", "b")
+    assert !s.braked && s.slowed.is_empty()
+}
+
+test "a limit only one downloader uses carries its name" {
+    let a = transfusarr.Client { name: "a", url: "http://127.0.0.1:1", pass: "x" }
+    let c = transfusarr.Config { limits: transfusarr.Limits { cap_30d_gb: 250 }, clients: [a.clone(), transfusarr.Client { name: "b", cap_30d_gb: 1000, max_upload_30d_gb: 900, ..a.clone() }] }
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 0 }
+    let links: Vec<transfusarr.Link> = [transfusarr.Link { name: "a", got: .Some(seen), up: 3 }, transfusarr.Link { name: "b", plan: "b", got: .Some(seen), up: 4 }]
+    let p = transfusarr.plans_now(c, links, transfusarr.State { slowed: ["b"] })
+    assert p.len() == 2 && p[0].name == "a" && p[0].cap_gb == 250 && !p[0].slowed
+    assert p[1].name == "b" && p[1].cap_gb == 1000 && p[1].up == 4 && p[1].slowed
+    links.push(transfusarr.Link { name: "c", got: .Some(seen), up: 3 })
+    let q = transfusarr.plans_now(c, links, transfusarr.State {})
+    assert q.len() == 2 && q[0].name == "" && transfusarr.plan_title(q[0].name) == "shared limit"
+}
+
+test "removing a downloader with its own plan leaves the shared limit alone" {
+    let s = transfusarr.State { days: [transfusarr.Day { day: 9, up: 900, of: "b" }, transfusarr.Day { day: 9, up: 40, of: "a" }] }
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 0 }
+    transfusarr.follow_plan(mut s, "a", "")
+    transfusarr.follow_plan(mut s, "b", "b")
+    transfusarr.forget_plans(mut s, ["a"])
+    let links: Vec<transfusarr.Link> = [transfusarr.Link { name: "a", got: .Some(seen) }]
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 40
+    // Back again on the shared limit, its days count there.
+    transfusarr.follow_plan(mut s, "b", "")
+    links.push(transfusarr.Link { name: "b", got: .Some(seen) })
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 940
+    // Once its days are gone, so is the name.
+    transfusarr.follow_plan(mut s, "b", "b")
+    s.days = []
+    transfusarr.forget_plans(mut s, ["a"])
+    assert s.apart.is_empty()
+}
+
+test "a plan changed while the program was off takes the brake along" {
+    let s = transfusarr.State { slowed: ["b"], apart: ["b"] }
+    transfusarr.follow_plan(mut s, "b", "")
+    assert s.braked && s.slowed.is_empty() && s.apart.is_empty()
+    transfusarr.follow_plan(mut s, "b", "b")
+    assert transfusarr.is_slowed(s, "b") && s.apart == ["b"]
+}
+
+test "a release that failed stays with its downloader for an hour" {
+    let s = transfusarr.State { tried: [transfusarr.Tried { at: 1000, client: "a", tracker: "demo", id: "7" }] }
+    assert transfusarr.tried_on(s, "demo", "7", 4599) == "a"
+    assert transfusarr.tried_on(s, "demo", "7", 4600) == "" && transfusarr.tried_on(s, "demo", "8", 1001) == "" && transfusarr.tried_on(s, "other", "7", 1001) == ""
+}

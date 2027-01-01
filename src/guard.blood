@@ -34,8 +34,90 @@ pub fn brake(l: Limits, uploaded: u64, braked: bool) -> Option<u64> {
     .Some(if spent >= cap { 0 } else { (cap - spent) / 604_800 })
 }
 
-/// Adds what a client uploaded since the last look; returns the last 30 days of all clients.
+/// The plan a client belongs to: its own name when it has limits of its own, "" for the limits all others share.
+pub fn plan_of(q: Client) -> str { if q.max_upload_30d_gb == 0 && q.cap_30d_gb == 0 { "" } else { q.name.clone() } }
+
+/// The limits that hold for one client.
+pub fn limits_of(c: Config, q: Client) -> Limits {
+    if plan_of(q).is_empty() { return c.limits.clone() }
+    Limits { max_upload_30d_gb: q.max_upload_30d_gb, cap_30d_gb: q.cap_30d_gb, ..c.limits.clone() }
+}
+
+pub fn is_slowed(s: State, plan: str) -> bool { if plan.is_empty() { s.braked } else { s.slowed.contains(plan) } }
+
+pub fn set_slowed(mut s: State, plan: str, on: bool) {
+    if plan.is_empty() { s.braked = on; return }
+    s.slowed.retain({ x => x != plan })
+    if on { s.slowed.push(plan.clone()) }
+}
+
+/// A client that changes plans while slowed takes the brake along, so that its limits are lifted in time.
+pub fn change_plan(mut s: State, name: str, from: str, to: str) {
+    if from == to || !is_slowed(s, from) { return }
+    set_slowed(mut s, to, true)
+    if from == name { set_slowed(mut s, from, false) }
+}
+
+/// Notes which plan a client is on now. What it was on before comes from the state, so a change made while
+/// transfusarr was not running counts too.
+pub fn follow_plan(mut s: State, name: str, to: str) {
+    change_plan(mut s, name, if s.apart.contains(name) { name.clone() } else { "" }, to)
+    s.apart.retain({ x => x != name })
+    if !to.is_empty() { s.apart.push(name.clone()) }
+}
+
+/// Forgets removed clients. Their days stay off the shared limit for as long as they are kept.
+pub fn forget_plans(mut s: State, clients: Vec<str>) {
+    s.slowed.retain({ x => clients.contains(x) })
+    let days: Vec<str> = []
+    for d in s.days { if !days.contains(d.of) { days.push(d.of.clone()) } }
+    s.apart.retain({ x => clients.contains(x) || days.contains(x) })
+}
+
+/// The client a release was lately tried on without success, or "". It may have got it, and only its answer was lost,
+/// so for an hour no other client is asked: the release would end up in both.
+pub fn tried_on(s: State, tracker: str, id: str, now: u64) -> str {
+    let who = ""
+    for x in s.tried { if x.tracker == tracker && x.id == id && now < x.at + 3600 { who = x.client.clone() } }
+    who
+}
+
+/// A client that could take a release. `at` is its place in the net.
+@derive(Copy)
+pub struct Taker {
+    pub at: u64
+    pub priority: u64 = 0
+    /// Downloads running, and bytes it got in the last 24 hours.
+    pub running: u64 = 0
+    pub got: u64 = 0
+}
+
+/// Who gets the release: the highest priority, then the fewest downloads running, then the fewest bytes lately.
+pub fn pick(all: Vec<Taker>) -> Option<u64> {
+    let best: Option<Taker> = .None
+    for x in all {
+        let better = if best is .Some(b) {
+            if x.priority != b.priority { x.priority > b.priority } else if x.running != b.running { x.running < b.running } else { x.got < b.got }
+        } else { true }
+        if better { best = .Some(x) }
+    }
+    if best is .Some(b) { .Some(b.at) } else { .None }
+}
+
+/// Bytes sent to one client since `from`.
+pub fn sent_since(s: State, client: str, from: u64) -> u64 {
+    let n: u64 = 0
+    for g in s.grabs { if g.client == client && g.at >= from { n += g.size } }
+    n
+}
+
+/// Adds what a client uploaded since the last look. `of` is its name and address. Returns the last 30 days of all clients.
 pub fn add_upload(mut s: State, of: str, all_time: u64, day: u64) -> u64 {
+    let name = of.split(" ")[0].clone()
+    // Days from before the client was noted belong to it, if there never was another.
+    let only = true
+    for c in s.counters { if c.of != of { only = false } }
+    if only { for i in 0..s.days.len() { if s.days[i].of.is_empty() { s.days[i].of = name.clone() } } }
     // Moved over from the time of one client.
     let was = if s.counters.is_empty() { s.all_time } else { 0 }
     for c in s.counters { if c.of == of { was = c.all_time } }
@@ -44,8 +126,9 @@ pub fn add_upload(mut s: State, of: str, all_time: u64, day: u64) -> u64 {
     s.counters.push(Counter { of: of.clone(), all_time: all_time })
     // A smaller number means a reset: count on from there.
     let more: u64 = if was > 0 && all_time > was { all_time - was } else { 0 }
-    let last = s.days.len()
-    if last > 0 && s.days[last - 1].day == day { s.days[last - 1].up += more } else { s.days.push(Day { day: day, up: more }) }
+    let noted = false
+    for i in 0..s.days.len() { if s.days[i].day == day && s.days[i].of == name { s.days[i].up += more; noted = true } }
+    if !noted { s.days.push(Day { day: day, up: more, of: name }) }
     s.days.retain({ d => d.day + 30 > day })
     month(s)
 }
@@ -55,6 +138,41 @@ pub fn month(s: State) -> u64 {
     for d in s.days { sum += d.up }
     sum
 }
+
+/// The last 30 days of one client with its own plan. Days nobody can be given count too: better too much than too little.
+pub fn month_of(s: State, name: str) -> u64 {
+    let sum: u64 = 0
+    for d in s.days { if d.of == name || d.of.is_empty() { sum += d.up } }
+    sum
+}
+
+/// The last 30 days of all but the named clients.
+pub fn month_without(s: State, names: Vec<str>) -> u64 {
+    let sum: u64 = 0
+    for d in s.days { if !names.contains(d.of) { sum += d.up } }
+    sum
+}
+
+/// One plan's upload, for the page and the health report.
+pub struct PlanNow {
+    /// The client's name, or "" for limits that several share.
+    pub name: str
+    pub up: u64
+    /// 0 = no limit.
+    pub cap_gb: u64
+    pub slowed: bool = false
+}
+
+/// All plans together; the limit is 0 when one of them has none.
+pub fn all_plans(p: Vec<PlanNow>) -> (u64, u64) {
+    let up: u64 = 0
+    let cap: u64 = 0
+    let open = false
+    for x in p { up += x.up; cap += x.cap_gb; if x.cap_gb == 0 { open = true } }
+    (up, if open { 0 } else { cap })
+}
+
+pub fn plan_title(name: str) -> str { if name.is_empty() { "shared limit" } else { name.clone() } }
 
 /// "12.0 GB of 250 GB", or just the first part when no limit is set.
 pub fn of_cap(up: u64, cap_gb: u64) -> str { if cap_gb == 0 { gb(up) } else { "${gb(up)} of $cap_gb GB" } }
@@ -86,13 +204,14 @@ pub fn idle_h(w: Vec<Watch>, hash: str, now: u64) -> u64 {
 
 /// Downloads that keep one client busy: what it is fetching, and grabs it may not have listed yet.
 /// One without progress for an hour does not count, or a dead torrent would hold up all others.
-/// `listed` is when the client last told its torrents; `of` are the trackers whose torrents it gets.
+/// `listed` is when the client last told its torrents; `of` are the trackers whose torrents it gets,
+/// for grabs that do not say where they went.
 pub fn active(s: State, held: Vec<Held>, client: str, of: Vec<str>, listed: u64, now: u64) -> u64 {
     let n: u64 = 0
     for h in held {
         if h.client == client && (is_fetching(h) || h.state == "queuedDL") && idle_h(s.watch, h.hash, now) == 0 { n += 1 }
     }
-    for g in s.grabs { if g.live && of.contains(g.tracker) && g.at + 30 >= listed && g.at + 600 > now { n += 1 } }
+    for g in s.grabs { if g.live && (g.client == client || (g.client.is_empty() && of.contains(g.tracker))) && g.at + 30 >= listed && g.at + 600 > now { n += 1 } }
     n
 }
 

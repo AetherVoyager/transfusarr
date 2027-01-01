@@ -66,12 +66,20 @@ priv fn tell(mut s: State, key: str) {
     if s.told.len() > 2000 { drop_first(mut s.told) }
 }
 
-/// Bytes still to arrive: what the clients have left, plus grabs from the last 10 minutes they may not list yet.
-pub fn pending(s: State, held: Vec<Held>, now: u64) -> u64 {
+/// Bytes still to arrive at the named clients: what they have left, plus grabs from the last 10 minutes they may not
+/// list yet. A grab that does not say where it went counts for all.
+pub fn pending(s: State, held: Vec<Held>, clients: Vec<str>, now: u64) -> u64 {
     let n: u64 = 0
-    for h in held { n += h.left }
-    for g in s.grabs { if g.live && g.at + 600 > now { n += g.size } }
+    for h in held { if clients.contains(h.client) { n += h.left } }
+    for g in s.grabs { if g.live && g.at + 600 > now && (g.client.is_empty() || clients.contains(g.client)) { n += g.size } }
     n
+}
+
+/// The clients on the same plan as this one. They may share a disk, so what one still fetches is no room for another.
+priv fn plan_mates(n: Net, k: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in n.links { if l.plan == n.links[k].plan { out.push(l.name.clone()) } }
+    out
 }
 
 /// Adds a line to the Releases page, and to the log.
@@ -87,9 +95,16 @@ priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, n
 }
 
 /// Hands a torrent to the client. True when it was sent but not confirmed in time: the grab counts, and it is not sent twice.
-priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str, mut s: State, now: u64) -> bool needs { http.Client } fails { Oops } {
-    let late = client_add(q, sid, file, tracker)?
+priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str, id: str, mut s: State, now: u64) -> bool needs { http.Client } fails { Oops } {
     let hash = info_hash(file)
+    let r: Result<bool, Oops> = try client_add(q, sid, file, tracker)
+    if r is .Err(e) && !is_late(e.why) {
+        s.tried.retain({ x => now < x.at + 3600 })
+        s.tried.push(Tried { at: now, client: q.name.clone(), tracker: tracker.clone(), id: id.clone() })
+        // If it did arrive, it has no label yet, and the next try would take it for somebody else's.
+        if is_lost(e.why) && !hash.is_empty() { s.sent.push(Sent { at: now, client: q.name.clone(), tracker: tracker.clone(), hash: hash.clone() }) }
+    }
+    let late = r?
     if late && q.kind != "qbittorrent" && !hash.is_empty() { s.sent.push(Sent { at: now, client: q.name.clone(), tracker: tracker.clone(), hash: hash }) }
     late
 }
@@ -113,14 +128,45 @@ priv fn claim(q: Client, sid: str, mut s: State, now: u64) needs { http.Client }
 
 priv const UNCONFIRMED: str = "the downloader was slow to confirm it"
 
-/// Why this client gets nothing new now, or "".
-priv fn busy(c: Config, s: State, n: Net, k: u64, now: u64) -> str {
-    if c.limits.max_active == 0 { return "" }
+/// How many downloads keep this client busy.
+priv fn running(c: Config, s: State, n: Net, k: u64, now: u64) -> u64 {
     let of: Vec<str> = []
-    for t in c.trackers { if client_of(c, t) is .Some(q) && q.name == n.links[k].name { of.push(t.name.clone()) } }
-    let have = active(s, n.held, n.links[k].name, of, n.links[k].ok_at, now)
-    if have < c.limits.max_active { return "" }
-    "still downloading $have, your limit is ${c.limits.max_active} at once"
+    for t in c.trackers { if !t.spread && client_of(c, t) is .Some(q) && q.name == n.links[k].name { of.push(t.name.clone()) } }
+    active(s, n.held, n.links[k].name, of, n.links[k].ok_at, now)
+}
+
+/// The client that gets this release and its place in the net, or why none can take it now.
+/// `asked`: the user wants it, so the number of downloads does not matter.
+priv fn choose(c: Config, t: Tracker, s: State, n: Net, id: str, size: u64, now: u64, asked: bool) -> (Option<u64>, str) fails { Oops } {
+    let (_, first) = link_for(c, t, n)?
+    let able: Vec<u64> = []
+    if t.spread { for k in 0..n.links.len() { if n.links[k].ok { able.push(k) } } } else { able.push(first) }
+    let before = if t.spread { tried_on(s, t.name, id, now) } else { "" }
+    if (try client_named(c, before)) is .Ok(_) {
+        able.retain({ k => n.links[k].name == before })
+        if able.is_empty() { return (.None, "$before may have got it already, and does not answer") }
+    }
+    let from = if now > 86_400 { now - 86_400 } else { 0 }
+    let free: Vec<Taker> = []
+    let no = ""
+    for k in able {
+        let name = n.links[k].name.clone()
+        let q = client_named(c, name)?
+        let limits = limits_of(c, q)
+        let have = running(c, s, n, k, now)
+        let hold = if !asked && limits.max_active > 0 && have >= limits.max_active { "still downloading $have, your limit is ${limits.max_active} at once" } else { "" }
+        if has_room(usage_of(n, k), limits, pending(s, n.held, plan_mates(n, k), now), size, now) is .No { why } { hold = why.clone() }
+        if hold.is_empty() { free.push(Taker { at: k, priority: q.priority, running: have, got: sent_since(s, name, from) }); continue }
+        if !no.is_empty() { no.push("; ") }
+        no.push(if able.len() > 1 { "$name: $hold" } else { hold })
+    }
+    (pick(free), no)
+}
+
+/// For the Releases page: where a release went, when that was not clear beforehand.
+priv fn sent_to(t: Tracker, q: Client, more: str) -> str {
+    if !t.spread { return more.clone() }
+    if more.is_empty() { "to ${q.name}" } else { "to ${q.name}; $more" }
 }
 
 /// Decides on one new release and, when `grab` is on, takes it. `at` is the tracker's seen-list.
@@ -133,22 +179,21 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
         mark_seen(mut s, at, i.id)
         return
     }
-    let (q, k) = link_for(c, t, n)?
-    let hold = busy(c, s, n, k, now)
-    if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } { hold = why.clone() }
-    if !hold.is_empty() {
+    let (chosen, hold) = choose(c, t, s, n, i.id, i.size, now, false)?
+    let .Some(k) = chosen else {
         // Stays unseen: it is taken later if room appears while still listed.
         let key = "room ${t.name} ${i.id}"
         if times_told(s, key) == 0 { record(mut s, t.name, i, "waiting", hold, via, now); tell(mut s, key) }
         return
     }
+    let q = client_named(c, n.links[k].name)?
     let late = false
     let sending = false
     if c.grab {
         let done: Result<(), Oops> = try {
             let file = torrent_file(i)?
             sending = true
-            late = hand_over(q, n.links[k].sid, file, t.name, mut s, now)?
+            late = hand_over(q, n.links[k].sid, file, t.name, i.id, mut s, now)?
         }
         if done is .Err(e) {
             // Too slow before it got the torrent: that is no failed try, the release stays for later.
@@ -159,12 +204,12 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
             if times_told(s, key) >= 3 { mark_seen(mut s, at, i.id) }
             return
         }
-        record(mut s, t.name, i, "grabbed", if late { UNCONFIRMED } else { "" }, via, now)
+        record(mut s, t.name, i, "grabbed", sent_to(t, q, if late { UNCONFIRMED } else { "" }), via, now)
     } else {
-        record(mut s, t.name, i, "matched", "grabbing is off", via, now)
+        record(mut s, t.name, i, "matched", sent_to(t, q, "grabbing is off"), via, now)
     }
     mark_seen(mut s, at, i.id)
-    add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size, live: c.grab })
+    add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size, live: c.grab, client: q.name.clone() })
     save(s)?
     // Nothing more for this client in this round.
     if late { fail Oops { why: "${q.name}: $LATE" } }
@@ -255,24 +300,43 @@ priv fn clean(c: Config, mut s: State, n: Net)
     }
 }
 
-/// Slows transfusarr's uploads when the plan's limit comes near, and lets go afterwards.
-/// Without fresh numbers nothing changes.
+/// Keeps every plan within its limit. Trouble with one must not keep the brake off another.
 priv fn steer(c: Config, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
+    let failed = ""
+    let done: Vec<str> = []
+    for l in n.links {
+        if done.contains(l.plan) { continue }
+        done.push(l.plan.clone())
+        let r: Result<(), Oops> = try steer_plan(c, mut s, n, l)
+        if r is .Err(e) { if failed.is_empty() { failed = e.why.clone() } }
+    }
+    if !failed.is_empty() { fail Oops { why: failed } }
+}
+
+/// Slows transfusarr's uploads when the plan's limit comes near, and lets go afterwards.
+/// Without fresh numbers nothing changes. `one` is any client of the plan.
+priv fn steer_plan(c: Config, mut s: State, n: Net, one: Link)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Oops } {
+    let limits = limits_of(c, client_named(c, one.name)?)
+    let was = is_slowed(s, one.plan)
     let fresh = false
     let all = true
+    let torrents: u64 = 0
     for l in n.links {
+        if l.plan != one.plan { continue }
+        torrents += l.held.len()
         if l.ok && l.got is .Some(x) && now_s() <= x.at + c.limits.stale_min * 60 { fresh = true } else { all = false }
     }
     if !fresh { return }
-    let rate = brake(c.limits, n.uploaded, s.braked)
+    let rate = brake(limits, one.up, was)
     // Letting go needs every client's numbers: a missing one makes the total look small.
-    if rate is .None && (!s.braked || !all) { return }
-    let each = if rate is .Some(r) { share(r, n.held.len()) } else { 0 }
+    if rate is .None && (!was || !all) { return }
+    let each = if rate is .Some(r) { share(r, torrents) } else { 0 }
     // One client's trouble must not keep the brake off the others.
     let failed = ""
     for l in n.links {
-        if !l.ok { continue }
+        if !l.ok || l.plan != one.plan { continue }
         let r: Result<(), Oops> = try {
             let (q, _) = link_named(c, l.name, n)?
             let want = if each == 0 { 0 } else { step_of(q.kind, each) }
@@ -282,9 +346,10 @@ priv fn steer(c: Config, mut s: State, n: Net)
         }
         if r is .Err(e) { if failed.is_empty() { failed = "${l.name}: ${e.why}" } }
     }
-    if rate is .Some(_) && !s.braked { s.braked = true; note(mut s, "upload brake on: ${gb(n.uploaded)} of ${c.limits.cap_30d_gb} GB used") }
+    let whose = if one.plan.is_empty() { "" } else { "${one.plan}: " }
+    if rate is .Some(_) && !was { set_slowed(mut s, one.plan, true); note(mut s, "${whose}upload brake on: ${gb(one.up)} of ${limits.cap_30d_gb} GB used") }
     // Limits that could not be lifted are tried again.
-    if rate is .None && failed.is_empty() { s.braked = false; note(mut s, "upload brake off: ${gb(n.uploaded)} used") }
+    if rate is .None && failed.is_empty() { set_slowed(mut s, one.plan, false); note(mut s, "${whose}upload brake off: ${gb(one.up)} used") }
     if !failed.is_empty() { fail Oops { why: failed } }
 }
 
@@ -312,12 +377,13 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, n: Net)
             let i = release(t, id)?
             if i.id != id || !i.link.starts_with("${home(t)}/") { fail Oops { why: "the tracker returned another release" } }
             let now = now_s()
-            let (q, k) = link_for(c, t, n)?
-            if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } { fail Oops { why: why } }
-            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name, mut s, now)?
-            record(mut s, t.name, i, "grabbed", if late { "chosen by you; $UNCONFIRMED" } else { "chosen by you" }, "you", now)
+            let (chosen, no) = choose(c, t, s, n, i.id, i.size, now, true)?
+            let .Some(k) = chosen else { fail Oops { why: no } }
+            let q = client_named(c, n.links[k].name)?
+            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name, i.id, mut s, now)?
+            record(mut s, t.name, i, "grabbed", sent_to(t, q, if late { "chosen by you; $UNCONFIRMED" } else { "chosen by you" }), "you", now)
             if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
-            add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
+            add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true, client: q.name.clone() })
             save(s)?
         },
         .TestClient { name: _, form: _ } | .TestTracker { name: _, form: _ } => {},
@@ -408,20 +474,22 @@ pub struct Link {
     pub got: Option<Usage> = .None
     /// Where its seedbox report comes from; empty when it counts for itself.
     pub report: str = ""
+    /// Its plan (`plan_of`), and what that plan uploaded in the last 30 days.
+    pub plan: str = ""
+    pub up: u64 = 0
     pub meter: Meter = Meter {}
     pub held: Vec<Held> = []
 }
 
-/// All clients in this round: their links, their torrents together, and the 30-day upload.
+/// All clients in this round: their links and their torrents together.
 pub struct Net {
     pub links: Vec<Link> = []
     pub held: Vec<Held> = []
-    pub uploaded: u64 = 0
 }
 
-/// A link's numbers for a decision: its own disk, but everybody's upload.
+/// A link's numbers for a decision: its own disk, but the upload of its whole plan.
 priv fn usage_of(n: Net, k: u64) -> Option<Usage> {
-    if n.links[k].got is .Some(x) { .Some(Usage { upload: n.uploaded, ..x }) } else { .None }
+    if n.links[k].got is .Some(x) { .Some(Usage { upload: n.links[k].up, ..x }) } else { .None }
 }
 
 /// The client and its place in the net, if it answers.
@@ -437,6 +505,8 @@ priv fn link_named(c: Config, name: str, n: Net) -> (Client, u64) fails { Oops }
 
 priv fn link_for(c: Config, t: Tracker, n: Net) -> (Client, u64) fails { Oops } {
     let .Some(q) = client_of(c, t) else { fail Oops { why: "no downloader is set up (Settings)" } }
+    // Spread over all: any that answers will do here.
+    if t.spread { for l in n.links { if l.ok { return link_named(c, l.name, n)? } } }
     link_named(c, q.name, n)?
 }
 
@@ -444,30 +514,64 @@ priv const REPORT: str = " seedbox report"
 
 /// Upload of the last 30 days. A seedbox report covers the whole plan, whichever client did the uploading,
 /// so each report counts once and the clients' own counters only count when there is none.
+/// Clients with a plan of their own are left out.
 pub fn uploaded_30d(links: Vec<Link>, own: u64) -> u64 {
     let seen: Vec<str> = []
     let sum: u64 = 0
     for l in links {
-        if l.report.is_empty() || l.got is .None || seen.contains(l.report) { continue }
+        if !l.plan.is_empty() || l.report.is_empty() || l.got is .None || seen.contains(l.report) { continue }
         seen.push(l.report.clone())
         sum += total(l.meter)
     }
     if !seen.is_empty() { return sum }
     sum = own
-    for l in links { if l.report.is_empty() { sum += l.meter.extra } }
+    for l in links { if l.plan.is_empty() && l.report.is_empty() { sum += l.meter.extra } }
     sum
 }
 
-/// Adds to each report what was uploaded since: by its own clients, and for the first one by those without a report.
+/// Fills in what each link's plan uploaded in the last 30 days.
+pub fn share_out(mut links: Vec<Link>, s: State) {
+    meter_reports(mut links)
+    // A removed client's upload was not on the shared plan either.
+    let own = s.apart.clone()
+    for l in links { own.retain({ x => x != l.name }); if !l.plan.is_empty() { own.push(l.plan.clone()) } }
+    let shared = uploaded_30d(links, month_without(s, own))
+    for k in 0..links.len() {
+        links[k].up = if links[k].plan.is_empty() { shared } else if links[k].report.is_empty() { month_of(s, links[k].plan) + links[k].meter.extra } else { total(links[k].meter) }
+    }
+}
+
+/// Each plan's upload and limit, for those with numbers.
+pub fn plans_now(c: Config, links: Vec<Link>, s: State) -> Vec<PlanNow> {
+    let out: Vec<PlanNow> = []
+    let sharing: u64 = 0
+    for l in links { if l.plan.is_empty() { sharing += 1 } }
+    for l in links {
+        if l.got is .None { continue }
+        let known = false
+        for p in out { if p.name == l.plan { known = true } }
+        if known { continue }
+        let cap = c.limits.cap_30d_gb
+        for q in c.clients { if q.name == l.name { cap = limits_of(c, q).cap_30d_gb } }
+        out.push(PlanNow { name: if sharing == 1 && l.plan.is_empty() { l.name.clone() } else { l.plan.clone() }, up: l.up, cap_gb: cap, slowed: is_slowed(s, l.plan) })
+    }
+    out
+}
+
+/// Adds to each report what was uploaded since: by its own clients, and for the first shared one by the sharing clients
+/// without a report.
 pub fn meter_reports(mut links: Vec<Link>) {
     let seen: Vec<str> = []
+    let first = true
     for k in 0..links.len() {
         let from = links[k].report.clone()
         if from.is_empty() || seen.contains(from) { continue }
         let .Some(x) = links[k].got else { continue }
         let mine: Vec<Held> = []
-        for l in links { if l.report == from || (l.report.is_empty() && seen.is_empty()) { for h in l.held { mine.push(h.clone()) } } }
+        let others = first && links[k].plan.is_empty()
+        for l in links { if l.report == from || (others && l.report.is_empty() && l.plan.is_empty()) { for h in l.held { mine.push(h.clone()) } } }
         seen.push(from)
+        if others { first = false }
         count(mut links[k].meter, x.upload, mine)
     }
 }
@@ -530,7 +634,9 @@ priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut i
         let k = n.links.len()
         for i in 0..n.links.len() { if n.links[i].name == q.name { k = i } }
         if k == n.links.len() { n.links.push(Link { name: q.name.clone() }) }
+        follow_plan(mut s, q.name, plan_of(q))
         if n.links[k].who != who(q) { n.links[k] = Link { name: q.name.clone(), who: who(q) } }
+        n.links[k].plan = plan_of(q)
         if n.links[k].ok || now >= n.links[k].again_at {
             let r: Result<(), Oops> = try refresh(q, mut n.links[k], mut s, mut refused, mut issues, now, hurry)
             match r {
@@ -557,8 +663,10 @@ priv fn gather(c: Config, mut n: Net, mut s: State, mut refused: Vec<str>, mut i
         if !n.links[k].ok && n.links[k].problem != SLOW && trouble.is_empty() { trouble = "${q.name}: ${n.links[k].problem}" }
         for h in n.links[k].held { n.held.push(h.clone()) }
     }
-    meter_reports(mut n.links)
-    n.uploaded = uploaded_30d(n.links, month(s))
+    let names: Vec<str> = []
+    for q in c.clients { names.push(q.name.clone()) }
+    forget_plans(mut s, names)
+    share_out(mut n.links, s)
     trouble
 }
 
@@ -680,9 +788,12 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
         }
         let stuck: u64 = 0
         for h in net.held { if idle_h(s.watch, h.hash, t) >= cfg.limits.stuck_h && !s.keep.contains(h.hash) { stuck += 1 } }
+        let plans = plans_now(cfg, net.links, s)
+        let (all_up, all_cap) = all_plans(plans)
+        if plans.len() > 1 { for p in plans { if p.slowed { lasting.push("${plan_title(p.name)}: uploads slowed: ${of_cap(p.up, p.cap_gb)} used") } } }
         let report = health(Facts {
             ready: ready, problem: problem.clone(), issues: lasting,
-            stuck: stuck, braked: s.braked, uploaded: net.uploaded, cap_gb: cfg.limits.cap_30d_gb, torrents: net.held.len(),
+            stuck: stuck, braked: plans.len() == 1 && plans[0].slowed, uploaded: all_up, cap_gb: all_cap, torrents: net.held.len(),
         }, t)
         std.sys.Fs.write_atomic(HEALTH, std.json.encode(report)) catch { _ => {} }
         std.sync.Shared.with_mutex(hub, { mut l =>
@@ -692,8 +803,9 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             l.uploaded = .None
             for x in net.links {
                 l.clients.push(ClientNow { name: x.name.clone(), at: x.ok_at, problem: x.problem.clone(), usage: x.got })
-                if x.got is .Some(_) { l.uploaded = .Some(net.uploaded) }
+                if x.got is .Some(_) { l.uploaded = .Some(all_up) }
             }
+            l.plans = plans.clone()
             l.polled = polled.clone()
             l.issues = []
             for x in issues { l.issues.push((x.name.clone(), x.why.clone())) }
