@@ -48,6 +48,9 @@ priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-
 
 priv fn icon(name: str) -> str { "<svg class='i' aria-hidden='true'><use href='/assets/icons.svg?v=$VERSION-$LOOK#$name'/></svg>" }
 
+/// A plain link, because the widget of Buy Me a Coffee would load scripts from another site. The cup fills when pointed at.
+priv const COFFEE: str = "<a class='btn quiet small coffee' href='https://buymeacoffee.com/ajesh' target='_blank' rel='noopener noreferrer'><svg class='i' viewBox='0 0 20 20' aria-hidden='true'><path class='brew' d='M4.5 8h9v6.500a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2Z'/><path d='M4.5 8h9v6.500a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2ZM13.500 9.500h1a2 2 0 0 1 0 4h-1'/><path class='steam' d='M7.500 5.500c-1-1 1-2 0-3M10.500 5.500c-1-1 1-2 0-3'/></svg>Buy me a coffee</a>"
+
 /// Headers for every page: nothing may load from, be framed by or be sent to another site.
 priv fn page(status: u16, move h: str) -> http.Response {
     http.Response.text(status, move h).with_content_type("text/html; charset=utf-8")
@@ -84,7 +87,7 @@ priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Respo
     if !l.result.is_empty() { h.push(notice("", esc(l.result))) }
     if !l.problem.is_empty() { h.push(notice(if l.problem.ends_with(SLOW) { "" } else { "bad" }, esc(l.problem))) }
     h.push(body)
-    h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.</footer><button id='top' class='quiet' type='button' hidden>${icon("up")}Top</button></body></html>")
+    h.push("</main><footer class='wrap'><p>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.</p>$COFFEE</footer><button id='top' class='quiet' type='button' hidden>${icon("up")}Top</button></body></html>")
     page(200, move h)
 }
 
