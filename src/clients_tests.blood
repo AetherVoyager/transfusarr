@@ -257,3 +257,20 @@ test "a limit only one downloader uses carries its name" {
     let q = transfusarr.plans_now(c, links, transfusarr.State {})
     assert q.len() == 2 && q[0].name == "" && transfusarr.plan_title(q[0].name) == "shared limit"
 }
+
+test "the dashboard has a place for every downloader and tracker" {
+    let c = transfusarr.Config { limits: transfusarr.Limits {} }
+    let l = transfusarr.Live {}
+    for i in 0..10 {
+        l.clients.push(transfusarr.ClientNow { name: "box$i", at: 1 })
+        c.clients.push(transfusarr.Client { name: "box$i", url: "http://127.0.0.1:1" })
+        c.trackers.push(transfusarr.Tracker { name: "site$i", url: "https://example.org", enabled: i != 9 })
+    }
+    l.plans.push(transfusarr.PlanNow { name: "box1", up: 3 * transfusarr.GB, cap_gb: 250 })
+    l.state.days.push(transfusarr.Day { day: 1, up: 2 * transfusarr.GB, of: "box2" })
+    assert transfusarr.upload_of(l, "box1").1 == 250
+    assert transfusarr.upload_of(l, "box2").0 == 2 * transfusarr.GB && transfusarr.upload_of(l, "box2").1 == 0
+    let h = transfusarr.dashboard(l, .Some(c), 100)
+    for i in 0..10 { assert h.contains("#c-box$i'") }
+    assert h.contains("3.0 GB of 250 GB") && h.contains("#t-site8'") && !h.contains("#t-site9'")
+}

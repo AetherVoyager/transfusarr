@@ -41,7 +41,7 @@ pub fn split_words(s: str) -> Vec<str> {
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
 pub const VERSION: str = "0.4.0"
 /// Goes up when the styles or icons change between versions, because browsers keep them for a week.
-priv const LOOK: str = "1"
+priv const LOOK: str = "2"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
@@ -69,10 +69,11 @@ priv fn notice(kind: str, text: str) -> str {
 /// `live`: seconds between updates of the page's content; 0 = it stays as it is.
 priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Response {
     let h = head(title)
+    h.push("<script src='/assets/app.js?v=$VERSION-$LOOK' defer></script>")
     let every = ""
     if live > 0 {
         every = " data-live='$live'"
-        h.push("<script src='/assets/app.js?v=$VERSION' defer></script><noscript><meta http-equiv='refresh' content='${live + 10}'></noscript>")
+        h.push("<noscript><meta http-equiv='refresh' content='${live + 10}'></noscript>")
     }
     h.push("</head><body>$INK<header><div class='wrap'><a class='logo' href='/'><img src='/assets/logo.svg' alt=''>Transfusarr</a><nav aria-label='Pages'>")
     for n in [("Dashboard", "/", "dashboard"), ("Torrents", "/torrents", "torrents"), ("Releases", "/releases", "releases"), ("Filters", "/filters", "filters"), ("Stats", "/stats", "stats"), ("Settings", "/settings", "settings"), ("Log", "/logs", "log")] {
@@ -83,7 +84,7 @@ priv fn shell(title: str, tab: str, live: u64, l: Live, body: str) -> http.Respo
     if !l.result.is_empty() { h.push(notice("", esc(l.result))) }
     if !l.problem.is_empty() { h.push(notice(if l.problem.ends_with(SLOW) { "" } else { "bad" }, esc(l.problem))) }
     h.push(body)
-    h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.</footer></body></html>")
+    h.push("</main><footer class='wrap'>Transfusarr $VERSION, written in <a href='https://blood-lang.org' rel='noreferrer'>Blood</a>.<button id='motion' class='quiet small' type='button' hidden></button></footer></body></html>")
     page(200, move h)
 }
 
@@ -347,55 +348,115 @@ priv fn short_row(c: Option<Config>, t: Held) -> str {
     "<li data-key='${esc(t.hash)}'><div><div class='name'>${esc(t.name)}</div><div class='meta'><span>$words</span><span>ratio ${ratio(ratio_pct(t))}</span></div></div>${bar(c, t)}</li>"
 }
 
-priv fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
+/// A drop filled to `fill`. `flow` names it, so that the page can show its level moving.
+priv fn vessel(flow: str, fill: str) -> str {
+    "<svg viewBox='0 0 200 256'><path class='glass' d='$DROP'/><g clip-path='url(#drop)' data-flow='$flow' style='--fill:$fill'><path class='bead' d='M100 0c-5 13-11 19-11 27a11 11 0 0 0 22 0c0-8-6-14-11-27Z'/><g class='level'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/><ellipse class='ring' cx='100' cy='22' rx='46' ry='7'/></g></g></svg>"
+}
+
+priv fn free_space(u: Usage) -> u64 { u.quota - std.num.min<u64>(u.used, u.quota) }
+
+/// What one downloader uploaded in the last 30 days, and its own limit; 0 when it has none of its own.
+pub fn upload_of(l: Live, name: str) -> (u64, u64) {
+    for p in l.plans { if p.name == name { return (p.up, p.cap_gb) } }
+    let up: u64 = 0
+    for d in l.state.days { if d.of == name { up += d.up } }
+    (up, 0)
+}
+
+/// Every downloader: its upload as a small drop, its disk as a bar.
+priv fn downloader_cells(l: Live, c: Option<Config>) -> str {
+    let low = if c is .Some(x) { x.limits.min_free_gb * GB } else { 0 }
+    let shared: u64 = 0
+    let note = ""
+    for p in l.plans {
+        if p.name.is_empty() {
+            shared = p.cap_gb
+            if p.cap_gb > 0 { note = ", ${of_cap(p.up, p.cap_gb)} on the shared limit" }
+        }
+    }
+    let busy: Vec<str> = []
+    for t in sending(c, l.held) { busy.push(t.client.clone()) }
+    let h = "<section><h2>Downloaders <small>uploaded in 30 days$note</small></h2><ul class='rack'>"
+    for x in l.clients {
+        let n = esc(x.name)
+        let (up, own) = upload_of(l, x.name)
+        let cap = if own > 0 { own } else { shared }
+        let fill = part(up, if cap == 0 { 1024 * GB } else { cap * GB })
+        let is = if x.problem == SLOW { " <span class='warn'>slow</span>" } else if !x.problem.is_empty() { " <span class='bad'>trouble</span>" } else { "" }
+        for p in l.plans { if p.name == x.name && p.slowed { is.push(" <span class='warn'>slowed</span>") } }
+        let disk = "<p class='dim'>disk not known yet</p>"
+        if x.usage is .Some(u) {
+            let tight = if free_space(u) < low { " tight" } else { "" }
+            // Without the used space there is nothing to draw a bar of.
+            let line = if u.used == 0 { "" } else { "<div class='vein$tight'><i data-flow='disk-$n' style='--part:${part(u.used, u.quota)}'></i></div>" }
+            disk = "$line<p class='dim'>${disk_words(u)}</p>"
+        }
+        let on = if busy.contains(x.name) { " class='live'" } else { "" }
+        h.push("<li$on><div class='vial'><span aria-hidden='true'>${vessel("up-$n", fill)}</span><div><a href='/settings?tab=client#c-$n'>$n</a>$is<p>${of_cap(up, own)}</p></div></div>$disk</li>")
+    }
+    if l.clients.is_empty() { return "" }
+    h.push("</ul></section>")
+    h
+}
+
+/// A tracker's announces. The dot beats when one more was heard.
+priv fn hears(name: str, way: str, state: str, heard: u64, count: u64, now: u64) -> str {
+    if state != "listening" { return "<p><span class='warn'>$way ${esc(state)}</span></p>" }
+    "<p class='dim'><i class='dot' data-key='heard-$way-${esc(name)}-$count'></i>$way, heard ${ago(heard, now)}</p>"
+}
+
+/// Every tracker that is on: what it gave in the last 24 hours, and how it is heard.
+priv fn tracker_cells(l: Live, c: Config, now: u64) -> str {
+    let from = if now > 86_400 { now - 86_400 } else { 0 }
+    let cells = ""
+    for t in c.trackers {
+        if !t.enabled { continue }
+        let n = esc(t.name)
+        let got = grabs_since(l.state, t.name, from)
+        let most = if t.max_per_day == 0 { "" } else { " of ${t.max_per_day}" }
+        let line = if t.max_per_day == 0 { "" } else { "<div class='vein'><i data-flow='day-$n' style='--part:${if got == 0 { "0" } else { part(got * 100, t.max_per_day * 100) }}'></i></div>" }
+        let news = ""
+        for x in l.rooms { if x.name == t.name { news.push(hears(x.name, "Matrix", x.state, x.heard, x.count, now)) } }
+        for x in l.irc { if x.name == t.name { news.push(hears(x.name, "IRC", x.state, x.heard, x.count, now)) } }
+        if news.is_empty() {
+            let at: u64 = 0
+            for x in l.polled { if x.0 == t.name { at = x.1 } }
+            news = if at == 0 { "<p class='dim'>list not checked yet</p>" } else { "<p class='dim'>list checked ${ago(at, now)}</p>" }
+        }
+        let is = ""
+        for x in l.issues { if x.0 == t.name && !x.1.is_empty() { is = " <span class='bad'>trouble</span>" } }
+        cells.push("<li><a href='/settings?tab=indexers#t-$n'>$n</a>$is<p>$got$most grabbed</p>$line$news</li>")
+    }
+    if cells.is_empty() { return "" }
+    "<section><h2>Trackers <small>last 24 hours</small></h2><ul class='rack'>$cells</ul></section>"
+}
+
+pub fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let (_, cap) = all_plans(l.plans)
     let up = l.uploaded ?? 0
-    // With one plan the big figure says it all.
-    let each = ""
     let braked = ""
-    for p in l.plans {
-        if l.plans.len() > 1 { each.push("<dd>${esc(plan_title(p.name))}: ${of_cap(p.up, p.cap_gb)}${if p.slowed { ", <span class='warn'>slowed</span>" } else { "" }}</dd>") }
-        if p.slowed { if !braked.is_empty() { braked.push(", ") }; braked.push(plan_title(p.name)) }
-    }
-    if !each.is_empty() { each = "<dt>Upload in 30 days</dt>$each" }
-    let disk = ""
-    for x in l.clients {
-        if !disk.is_empty() { disk.push("</dd><dd>") }
-        let is = if x.usage is .Some(u) { disk_words(u) } else { "not known yet" }
-        disk.push(if l.clients.len() == 1 { is } else { "${esc(x.name)}: $is" })
-    }
-    if disk.is_empty() { disk = "not known yet" }
+    for p in l.plans { if p.slowed { if !braked.is_empty() { braked.push(", ") }; braked.push(plan_title(p.name)) } }
     let of = if cap == 0 { "uploaded in the last 30 days" } else { "of $cap GB uploaded in the last 30 days" }
     let slowed = if braked.is_empty() { "" } else if l.plans.len() == 1 { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "<p class='warn'>The brake is on for ${esc(braked)}: uploads are slowed to stay within the plan.</p>" }
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
-    let h = "<div class='pulse'><div class='vessel' aria-hidden='true'><svg viewBox='0 0 200 256'><defs><clipPath id='drop'><path d='$DROP'/></clipPath></defs><path class='glass' d='$DROP'/><g clip-path='url(#drop)'><g class='level' data-flow='upload' style='--fill:$fill'><path class='wave back' d='M0 18q50-22 100 0t100 0 100 0 100 0V280H0Z'/><path class='wave' d='M0 24q50 20 100 0t100 0 100 0 100 0V280H0Z'/></g></g></svg></div><div><p class='figure'>${gb(up)}</p><p class='lead'>$of</p>$slowed<dl class='facts'><dt>Disk</dt><dd>$disk</dd>$each<dt>Announces</dt>"
-    if l.irc.is_empty() && l.rooms.is_empty() { h.push("<dd><span class='warn'>off</span></dd>") }
-    for x in l.rooms {
-        let is = if x.state == "listening" { "<span class='ok'>listening</span>, last one ${ago(x.heard, now)}" } else { "<span class='warn'>${esc(x.state)}</span>" }
-        h.push("<dd>${esc(x.name)} on Matrix: $is</dd>")
+    let live = if sending(c, l.held).is_empty() { "" } else { " live" }
+    let h = "<div class='pulse'><div class='vessel$live' aria-hidden='true'><svg width='0' height='0' style='position:absolute'><clipPath id='drop'><path d='$DROP'/></clipPath></svg>${vessel("upload", fill)}</div><div><p class='figure' data-count>${gb(up)}</p><p class='lead'>$of</p>$slowed<ul class='counts'>"
+    for t in [("grabbed", l.state.grabbed), ("skipped", l.state.skipped), ("removed", l.state.removed), ("failed", l.state.failed)] {
+        h.push("<li><a href='/releases?status=${t.0}'><b data-count>${t.1}</b> ${t.0}</a></li>")
     }
-    for x in l.irc {
-        let is = if x.state == "listening" { "<span class='ok'>listening</span>, last one ${ago(x.heard, now)}" } else { "<span class='warn'>${esc(x.state)}</span>" }
-        h.push("<dd>${esc(x.name)}: $is</dd>")
-    }
+    h.push("</ul></div><dl class='facts'>")
     if c is .Some(x) {
         let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what it would take" }
         let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
         h.push("<dt>Grabbing</dt><dd>$g</dd><dt>Removing</dt><dd>$r</dd>")
-        let from = if now > 86_400 { now - 86_400 } else { 0 }
-        let used = ""
-        for t in x.trackers {
-            if !t.enabled { continue }
-            let of = if t.max_per_day == 0 { "no daily limit" } else { "at most ${t.max_per_day}" }
-            used.push("<dd>${esc(t.name)}: ${grabs_since(l.state, t.name, from)} grabbed, $of</dd>")
-        }
-        if !used.is_empty() { h.push("<dt>Last 24 hours</dt>$used") }
     }
-    h.push("</dl><ul class='counts'>")
-    for t in [("grabbed", l.state.grabbed), ("skipped", l.state.skipped), ("removed", l.state.removed), ("failed", l.state.failed)] {
-        h.push("<li><a href='/releases?status=${t.0}'><b>${t.1}</b> ${t.0}</a></li>")
-    }
-    h.push("</ul></div></div>${trouble(l, c, now)}<div class='halves'>${torrents_in_short(l, c, now)}<section><h2>Latest activity</h2>${activity(l.state.rels, 6, now)}</section></div>")
+    let free: u64 = 0
+    let known: u64 = 0
+    for x in l.clients { if x.usage is .Some(u) { free += free_space(u); known += 1 } }
+    h.push("<dt>Free disk</dt><dd>${if known == 0 { "not known yet" } else { gb(free) }}</dd>")
+    if l.irc.is_empty() && l.rooms.is_empty() { h.push("<dt>Announces</dt><dd><span class='warn'>off</span></dd>") }
+    let there = if c is .Some(x) { tracker_cells(l, x, now) } else { "" }
+    h.push("</dl></div><div class='racks'>${downloader_cells(l, c)}$there</div>${trouble(l, c, now)}<div class='halves'>${torrents_in_short(l, c, now)}<section><h2>Latest activity</h2>${activity(l.state.rels, 6, now)}</section></div>")
     h
 }
 
