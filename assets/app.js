@@ -59,8 +59,8 @@ const moves = (() => {
     requestAnimationFrame(tick);
   }
   const counts = () => [...main.querySelectorAll("[data-count]")];
-  // Waves and drips keep time with the page, so that new content goes on where the old was.
-  const inTime = () => { for (const a of main.getAnimations({ subtree: true })) if (["slosh", "bead", "ring"].includes(a.animationName)) a.startTime = 0; };
+  // Waves, drips and signs keep time with the page, so that new content goes on where the old was.
+  const inTime = () => { for (const a of main.getAnimations({ subtree: true })) if (["slosh", "bead", "ring", "run", "breathe", "turn"].includes(a.animationName)) a.startTime = 0; };
   let shown = counts().map((e) => e.textContent);
   for (const e of counts()) count(e);
   inTime();
