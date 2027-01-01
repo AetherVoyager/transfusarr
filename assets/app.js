@@ -1,4 +1,4 @@
-// Animations follow the system's setting until the button at the bottom of the page is used.
+// Animations follow the system's setting until the button in the settings is used.
 const moves = (() => {
   const root = document.documentElement, button = document.getElementById("motion"), less = matchMedia("(prefers-reduced-motion: reduce)");
   let chosen = null;
@@ -21,6 +21,17 @@ const moves = (() => {
   less.addEventListener("change", show);
   show();
   return on;
+})();
+
+// A way back up, once the top is more than a screen away.
+(() => {
+  const button = document.getElementById("top");
+  if (!button) return;
+  const show = () => { button.hidden = scrollY < innerHeight; };
+  button.addEventListener("click", () => scrollTo({ top: 0, behavior: moves() ? "smooth" : "instant" }));
+  addEventListener("scroll", show, { passive: true });
+  addEventListener("resize", show);
+  show();
 })();
 
 // Keeps the page current. No framework: it fetches the same page and swaps the content.
