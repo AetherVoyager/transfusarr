@@ -58,6 +58,30 @@ pub fn change_plan(mut s: State, name: str, from: str, to: str) {
     if from == name { set_slowed(mut s, from, false) }
 }
 
+/// Notes which plan a client is on now. What it was on before comes from the state, so a change made while
+/// transfusarr was not running counts too.
+pub fn follow_plan(mut s: State, name: str, to: str) {
+    change_plan(mut s, name, if s.apart.contains(name) { name.clone() } else { "" }, to)
+    s.apart.retain({ x => x != name })
+    if !to.is_empty() { s.apart.push(name.clone()) }
+}
+
+/// Forgets removed clients. Their days stay off the shared limit for as long as they are kept.
+pub fn forget_plans(mut s: State, clients: Vec<str>) {
+    s.slowed.retain({ x => clients.contains(x) })
+    let days: Vec<str> = []
+    for d in s.days { if !days.contains(d.of) { days.push(d.of.clone()) } }
+    s.apart.retain({ x => clients.contains(x) || days.contains(x) })
+}
+
+/// The client a release was lately tried on without success, or "". It may have got it, and only its answer was lost,
+/// so for an hour no other client is asked: the release would end up in both.
+pub fn tried_on(s: State, tracker: str, id: str, now: u64) -> str {
+    let who = ""
+    for x in s.tried { if x.tracker == tracker && x.id == id && now < x.at + 3600 { who = x.client.clone() } }
+    who
+}
+
 /// A client that could take a release. `at` is its place in the net.
 @derive(Copy)
 pub struct Taker {

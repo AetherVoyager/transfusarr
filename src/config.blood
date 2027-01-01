@@ -211,6 +211,15 @@ pub struct Sent {
     pub hash: str
 }
 
+/// A try to hand over a release that failed. Its client may have got it all the same.
+@derive(std.Json)
+pub struct Tried {
+    pub at: u64
+    pub client: str
+    pub tracker: str
+    pub id: str
+}
+
 @derive(std.Json)
 pub struct State {
     /// The one client's all-time upload, as saved up to 0.2.5.
@@ -226,9 +235,12 @@ pub struct State {
     pub braked: bool = false
     /// The same for clients with a plan of their own, by name.
     pub slowed: Vec<str> = []
+    /// Clients that had a plan of their own at the last look, and removed ones whose days still say so.
+    pub apart: Vec<str> = []
     pub seen: Vec<Seen> = []
     pub grabs: Vec<Grab> = []
     pub sent: Vec<Sent> = []
+    pub tried: Vec<Tried> = []
     pub rels: Vec<Rel> = []
     pub skipped: u64 = 0
     pub grabbed: u64 = 0

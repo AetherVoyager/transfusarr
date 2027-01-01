@@ -15,6 +15,11 @@ pub const LATE: str = "no answer in time"
 
 pub fn is_late(why: str) -> bool { why.ends_with(LATE) }
 
+/// How a failure ends when the torrent was sent and nobody can tell whether it arrived.
+pub const LOST: str = " while it was being added"
+
+pub fn is_lost(why: str) -> bool { why.ends_with(LOST) }
+
 /// A connection that was made, but brought no answer in time.
 pub fn ran_out(kind: http.RequestError) -> bool {
     match kind { .Timeout { phase } => phase != http.TimeoutPhase.Connect, _ => false }

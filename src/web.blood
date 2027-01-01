@@ -450,10 +450,8 @@ pub fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
         let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
         h.push("<dt>Grabbing</dt><dd>$g</dd><dt>Removing</dt><dd>$r</dd>")
     }
-    let free: u64 = 0
-    let known: u64 = 0
-    for x in l.clients { if x.usage is .Some(u) { free += free_space(u); known += 1 } }
-    h.push("<dt>Free disk</dt><dd>${if known == 0 { "not known yet" } else { gb(free) }}</dd>")
+    // Several may sit on one disk, so their free space cannot be added up; each shows its own below.
+    if l.clients.len() == 1 { h.push("<dt>Free disk</dt><dd>${if l.clients[0].usage is .Some(u) { gb(free_space(u)) } else { "not known yet" }}</dd>") }
     if l.irc.is_empty() && l.rooms.is_empty() { h.push("<dt>Announces</dt><dd><span class='warn'>off</span></dd>") }
     let there = if c is .Some(x) { tracker_cells(l, x, now) } else { "" }
     h.push("</dl></div><div class='racks'>${downloader_cells(l, c)}$there</div>${trouble(l, c, now)}<div class='halves'>${torrents_in_short(l, c, now)}<section><h2>Latest activity</h2>${activity(l.state.rels, 6, now)}</section></div>")

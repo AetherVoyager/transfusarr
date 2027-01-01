@@ -128,6 +128,7 @@ pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { htt
             if is_late(e.why) { return true }
             // It was not there before, so if it is now, this is the one just sent.
             let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == DE_HAS { .Ok(.None) } else { try de_owner(q, sid, hash) }
+            if there is .Err(_) { fail Oops { why: "${e.why}$LOST" } }
             if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
         },
     }
@@ -136,8 +137,8 @@ pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { htt
         // It may still get its label; `de_claim` looks after it.
         if is_late(e.why) { return true }
         // Without its label nobody would ever remove it.
-        de_delete(q, sid, hash)?
-        fail Oops { why: e.why.clone() }
+        let gone: Result<(), Oops> = try de_delete(q, sid, hash)
+        fail Oops { why: if gone is .Err(_) { "${e.why}$LOST" } else { e.why.clone() } }
     }
     false
 }

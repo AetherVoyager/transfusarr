@@ -270,7 +270,46 @@ test "the dashboard has a place for every downloader and tracker" {
     l.state.days.push(transfusarr.Day { day: 1, up: 2 * transfusarr.GB, of: "box2" })
     assert transfusarr.upload_of(l, "box1").1 == 250
     assert transfusarr.upload_of(l, "box2").0 == 2 * transfusarr.GB && transfusarr.upload_of(l, "box2").1 == 0
-    let h = transfusarr.dashboard(l, .Some(c), 100)
+    let h = transfusarr.dashboard(l, .Some(c.clone()), 100)
     for i in 0..10 { assert h.contains("#c-box$i'") }
     assert h.contains("3.0 GB of 250 GB") && h.contains("#t-site8'") && !h.contains("#t-site9'")
+    // Two on one disk do not have twice the space.
+    assert !h.contains("Free disk")
+    l.clients = [transfusarr.ClientNow { name: "box0", at: 1, usage: .Some(transfusarr.Usage { at: 1, used: 0, quota: 5 * transfusarr.GB, upload: 0 }) }]
+    assert transfusarr.dashboard(l, .Some(c), 100).contains("<dt>Free disk</dt><dd>5.0 GB</dd>")
+}
+
+test "removing a downloader with its own plan leaves the shared limit alone" {
+    let s = transfusarr.State { days: [transfusarr.Day { day: 9, up: 900, of: "b" }, transfusarr.Day { day: 9, up: 40, of: "a" }] }
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 0 }
+    transfusarr.follow_plan(mut s, "a", "")
+    transfusarr.follow_plan(mut s, "b", "b")
+    transfusarr.forget_plans(mut s, ["a"])
+    let links: Vec<transfusarr.Link> = [transfusarr.Link { name: "a", got: .Some(seen) }]
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 40
+    // Back again on the shared limit, its days count there.
+    transfusarr.follow_plan(mut s, "b", "")
+    links.push(transfusarr.Link { name: "b", got: .Some(seen) })
+    transfusarr.share_out(mut links, s)
+    assert links[0].up == 940
+    // Once its days are gone, so is the name.
+    transfusarr.follow_plan(mut s, "b", "b")
+    s.days = []
+    transfusarr.forget_plans(mut s, ["a"])
+    assert s.apart.is_empty()
+}
+
+test "a plan changed while the program was off takes the brake along" {
+    let s = transfusarr.State { slowed: ["b"], apart: ["b"] }
+    transfusarr.follow_plan(mut s, "b", "")
+    assert s.braked && s.slowed.is_empty() && s.apart.is_empty()
+    transfusarr.follow_plan(mut s, "b", "b")
+    assert transfusarr.is_slowed(s, "b") && s.apart == ["b"]
+}
+
+test "a release that failed stays with its downloader for an hour" {
+    let s = transfusarr.State { tried: [transfusarr.Tried { at: 1000, client: "a", tracker: "demo", id: "7" }] }
+    assert transfusarr.tried_on(s, "demo", "7", 4599) == "a"
+    assert transfusarr.tried_on(s, "demo", "7", 4600) == "" && transfusarr.tried_on(s, "demo", "8", 1001) == "" && transfusarr.tried_on(s, "other", "7", 1001) == ""
 }
