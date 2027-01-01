@@ -236,3 +236,16 @@ test "the brake follows a downloader to another plan" {
     transfusarr.change_plan(mut s, "b", "", "b")
     assert !s.braked && s.slowed.is_empty()
 }
+
+test "a limit only one downloader uses carries its name" {
+    let a = transfusarr.Client { name: "a", url: "http://127.0.0.1:1", pass: "x" }
+    let c = transfusarr.Config { limits: transfusarr.Limits { cap_30d_gb: 250 }, clients: [a.clone(), transfusarr.Client { name: "b", cap_30d_gb: 1000, max_upload_30d_gb: 900, ..a.clone() }] }
+    let seen = transfusarr.Usage { at: 1, used: 0, quota: 1, upload: 0 }
+    let links: Vec<transfusarr.Link> = [transfusarr.Link { name: "a", got: .Some(seen), up: 3 }, transfusarr.Link { name: "b", plan: "b", got: .Some(seen), up: 4 }]
+    let p = transfusarr.plans_now(c, links, transfusarr.State { slowed: ["b"] })
+    assert p.len() == 2 && p[0].name == "a" && p[0].cap_gb == 250 && !p[0].slowed
+    assert p[1].name == "b" && p[1].cap_gb == 1000 && p[1].up == 4 && p[1].slowed
+    links.push(transfusarr.Link { name: "c", got: .Some(seen), up: 3 })
+    let q = transfusarr.plans_now(c, links, transfusarr.State {})
+    assert q.len() == 2 && q[0].name == "" && transfusarr.plan_title(q[0].name) == "shared limit"
+}

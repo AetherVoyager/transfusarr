@@ -120,7 +120,7 @@ pub fn month_without(s: State, names: Vec<str>) -> u64 {
 
 /// One plan's upload, for the page and the health report.
 pub struct PlanNow {
-    /// The client's name, or "" for the limits all others share.
+    /// The client's name, or "" for limits that several share.
     pub name: str
     pub up: u64
     /// 0 = no limit.

@@ -530,6 +530,8 @@ pub fn share_out(mut links: Vec<Link>, s: State) {
 /// Each plan's upload and limit, for those with numbers.
 pub fn plans_now(c: Config, links: Vec<Link>, s: State) -> Vec<PlanNow> {
     let out: Vec<PlanNow> = []
+    let sharing: u64 = 0
+    for l in links { if l.plan.is_empty() { sharing += 1 } }
     for l in links {
         if l.got is .None { continue }
         let known = false
@@ -537,7 +539,7 @@ pub fn plans_now(c: Config, links: Vec<Link>, s: State) -> Vec<PlanNow> {
         if known { continue }
         let cap = c.limits.cap_30d_gb
         for q in c.clients { if q.name == l.name { cap = limits_of(c, q).cap_30d_gb } }
-        out.push(PlanNow { name: l.plan.clone(), up: l.up, cap_gb: cap, slowed: is_slowed(s, l.plan) })
+        out.push(PlanNow { name: if sharing == 1 && l.plan.is_empty() { l.name.clone() } else { l.plan.clone() }, up: l.up, cap_gb: cap, slowed: is_slowed(s, l.plan) })
     }
     out
 }
