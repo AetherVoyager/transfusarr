@@ -108,7 +108,8 @@ priv fn de_put(q: Client, sid: str, file: [u8], label: str) -> str needs { http.
     hash
 }
 
-pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+/// True when it was sent, but not confirmed in time. Running out of time before that is a failure.
+pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { http.Client } fails { Oops } {
     let label = label_for(tracker)
     // First the label, so that a failure leaves nothing behind.
     if !de_labels(q, sid)?.contains(label) { let _ = de_call(q, sid, "label.add", "[\"$label\"]")? }
@@ -116,7 +117,7 @@ pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client
     if !hash.is_empty() {
         if de_owner(q, sid, hash)? is .Some(who) {
             // Ours already: an earlier try got through, but its answer was lost.
-            if who == tracker { return }
+            if who == tracker { return false }
             fail Oops { why: DE_HAS.clone() }
         }
     }
@@ -124,6 +125,7 @@ pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client
     match put {
         .Ok(h) => { hash = h },
         .Err(e) => {
+            if is_late(e.why) { return true }
             // It was not there before, so if it is now, this is the one just sent.
             let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == DE_HAS { .Ok(.None) } else { try de_owner(q, sid, hash) }
             if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
@@ -131,10 +133,20 @@ pub fn de_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client
     }
     let marked: Result<(), Oops> = try { let _ = de_call(q, sid, "label.set_torrent", "[\"$hash\",\"$label\"]")? }
     if marked is .Err(e) {
+        // It may still get its label; `de_claim` looks after it.
+        if is_late(e.why) { return true }
         // Without its label nobody would ever remove it.
         de_delete(q, sid, hash)?
         fail Oops { why: e.why.clone() }
     }
+    false
+}
+
+/// Labels a torrent that was sent but not confirmed. False while it is not there.
+pub fn de_claim(q: Client, sid: str, hash: str, tracker: str) -> bool needs { http.Client } fails { Oops } {
+    let .Some(who) = de_owner(q, sid, hash)? else { return false }
+    if who.is_empty() { let _ = de_call(q, sid, "label.set_torrent", "[\"$hash\",\"${label_for(tracker)}\"]")? }
+    true
 }
 
 pub fn de_delete(q: Client, sid: str, hash: str) needs { http.Client } fails { Oops } {

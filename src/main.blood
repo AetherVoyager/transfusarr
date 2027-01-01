@@ -86,12 +86,29 @@ priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, n
     if s.rels.len() > 500 { drop_first(mut s.rels) }
 }
 
-/// Hands a torrent to the client. True when it did not confirm in time: a frozen client still has the request
-/// and takes it when it goes on, so the grab counts, and it is not sent twice.
-priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { http.Client } fails { Oops } {
-    let r: Result<(), Oops> = try client_add(q, sid, file, tracker)
-    if r is .Err(e) { if is_late(e.why) { return true }; fail Oops { why: e.why.clone() } }
-    false
+/// Hands a torrent to the client. True when it was sent but not confirmed in time: the grab counts, and it is not sent twice.
+priv fn hand_over(q: Client, sid: str, file: [u8], tracker: str, mut s: State, now: u64) -> bool needs { http.Client } fails { Oops } {
+    let late = client_add(q, sid, file, tracker)?
+    let hash = info_hash(file)
+    if late && q.kind != "qbittorrent" && !hash.is_empty() { s.sent.push(Sent { at: now, client: q.name.clone(), tracker: tracker.clone(), hash: hash }) }
+    late
+}
+
+/// Looks after the torrents this client never confirmed, now that it answers again.
+priv fn claim(q: Client, sid: str, mut s: State, now: u64) needs { http.Client } fails { Oops } {
+    let rest: Vec<Sent> = []
+    for x in s.sent {
+        if now > x.at + 86_400 { continue }
+        if x.client == q.name {
+            let r: Result<bool, Oops> = try client_claim(q, sid, x.hash, x.tracker)
+            if r is .Err(e) && is_late(e.why) { fail Oops { why: e.why.clone() } }
+            // Not there after two hours: it never arrived.
+            let over = match r { .Ok(there) => there || now > x.at + 7200, .Err(_) => false }
+            if over { continue }
+        }
+        rest.push(x.clone())
+    }
+    s.sent = rest
 }
 
 priv const UNCONFIRMED: str = "the downloader was slow to confirm it"
@@ -126,12 +143,16 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
         return
     }
     let late = false
+    let sending = false
     if c.grab {
         let done: Result<(), Oops> = try {
             let file = torrent_file(i)?
-            late = hand_over(q, n.links[k].sid, file, t.name)?
+            sending = true
+            late = hand_over(q, n.links[k].sid, file, t.name, mut s, now)?
         }
         if done is .Err(e) {
+            // Too slow before it got the torrent: that is no failed try, the release stays for later.
+            if sending && is_late(e.why) { fail Oops { why: "${q.name}: $LATE" } }
             let key = "fail ${t.name} ${i.id}"
             tell(mut s, key)
             record(mut s, t.name, i, "failed", e.why, via, now)
@@ -293,7 +314,7 @@ priv fn obey(c: Config, cmd: Cmd, mut s: State, n: Net)
             let now = now_s()
             let (q, k) = link_for(c, t, n)?
             if has_room(usage_of(n, k), c.limits, pending(s, n.held, now), i.size, now) is .No { why } { fail Oops { why: why } }
-            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name)?
+            let late = hand_over(q, n.links[k].sid, torrent_file(i)?, t.name, mut s, now)?
             record(mut s, t.name, i, "grabbed", if late { "chosen by you; $UNCONFIRMED" } else { "chosen by you" }, "you", now)
             if seen_at(s, t.name) is .Some(at) { mark_seen(mut s, at, id) }
             add_grab(mut s, Grab { at: now, tracker: t.name.clone(), id: id.clone(), name: i.name.clone(), size: i.size, live: true })
@@ -473,6 +494,7 @@ priv fn refresh(q: Client, mut l: Link, mut s: State, mut refused: Vec<str>, mut
         got = try client_list(q, l.sid)
     }
     l.held = got?
+    claim(q, l.sid, mut s, now)?
     l.report = q.usage_ssh.clone()
     if l.report.is_empty() {
         if now >= l.usage_next || l.got is .None {

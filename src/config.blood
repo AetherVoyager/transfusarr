@@ -191,6 +191,15 @@ pub struct Counter {
     pub all_time: u64
 }
 
+/// A torrent a client was sent but did not confirm. Transmission and Deluge may have taken it without its label.
+@derive(std.Json)
+pub struct Sent {
+    pub at: u64
+    pub client: str
+    pub tracker: str
+    pub hash: str
+}
+
 @derive(std.Json)
 pub struct State {
     /// The one client's all-time upload, as saved up to 0.2.5.
@@ -206,6 +215,7 @@ pub struct State {
     pub braked: bool = false
     pub seen: Vec<Seen> = []
     pub grabs: Vec<Grab> = []
+    pub sent: Vec<Sent> = []
     pub rels: Vec<Rel> = []
     pub skipped: u64 = 0
     pub grabbed: u64 = 0

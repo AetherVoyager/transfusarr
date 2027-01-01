@@ -114,12 +114,13 @@ priv fn tr_put(q: Client, sid: str, file: [u8], tracker: str) -> str needs { htt
     hash
 }
 
-pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client } fails { Oops } {
+/// True when it was sent, but not confirmed in time. Running out of time before that is a failure.
+pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) -> bool needs { http.Client } fails { Oops } {
     let hash = info_hash(file)
     if !hash.is_empty() {
         if tr_owner(q, sid, hash)? is .Some(who) {
             // Ours already: an earlier try got through, but its answer was lost.
-            if who == tracker { return }
+            if who == tracker { return false }
             fail Oops { why: TR_HAS.clone() }
         }
     }
@@ -127,6 +128,7 @@ pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client
     match put {
         .Ok(h) => { hash = h },
         .Err(e) => {
+            if is_late(e.why) { return true }
             // It was not there before, so if it is now, this is the one just sent.
             let there: Result<Option<str>, Oops> = if hash.is_empty() || e.why == TR_HAS { .Ok(.None) } else { try tr_owner(q, sid, hash) }
             if !(there is .Ok(.Some(_))) { fail Oops { why: e.why.clone() } }
@@ -134,10 +136,20 @@ pub fn tr_add(q: Client, sid: str, file: [u8], tracker: str) needs { http.Client
     }
     let marked: Result<(), Oops> = try { let _ = tr_call(q, sid, "torrent-set", "{\"ids\":[\"$hash\"],\"labels\":[\"${label_for(tracker)}\"]}")? }
     if marked is .Err(e) {
+        // It may still get its label; `tr_claim` looks after it.
+        if is_late(e.why) { return true }
         // Without its label nobody would ever remove it.
         tr_delete(q, sid, hash)?
         fail Oops { why: e.why.clone() }
     }
+    false
+}
+
+/// Labels a torrent that was sent but not confirmed. False while it is not there.
+pub fn tr_claim(q: Client, sid: str, hash: str, tracker: str) -> bool needs { http.Client } fails { Oops } {
+    let .Some(who) = tr_owner(q, sid, hash)? else { return false }
+    if who.is_empty() { let _ = tr_call(q, sid, "torrent-set", "{\"ids\":[\"$hash\"],\"labels\":[\"${label_for(tracker)}\"]}")? }
+    true
 }
 
 pub fn tr_delete(q: Client, sid: str, hash: str) needs { http.Client } fails { Oops } {

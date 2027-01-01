@@ -82,11 +82,15 @@ pub fn upload_body(file: [u8], category: str) -> Vec<u8> {
     b
 }
 
-pub fn qbit_add(q: Client, sid: str, file: [u8], category: str) needs { http.Client } fails { Oops } {
+/// True when it was sent, but not confirmed in time. The tag goes along, so it will be ours.
+pub fn qbit_add(q: Client, sid: str, file: [u8], category: str) -> bool needs { http.Client } fails { Oops } {
     let req = http.ClientRequest.post("${q.url}/api/v2/torrents/add").with_bytes_body(upload_body(file, category))
         .with_header("Content-Type", "multipart/form-data; boundary=$EDGE") catch { _ => fail Oops { why: "bad request" } }
-    let r = ask_qbit(with_cookie(move req, sid)?)?
+    let sent: Result<http.ClientResponse, Oops> = try ask_qbit(with_cookie(move req, sid)?)
+    if sent is .Err(e) && is_late(e.why) { return true }
+    let r = sent?
     if r.status != 200 || body_text("qBittorrent", r)?.trim() != "Ok." { fail Oops { why: "qBittorrent did not take the torrent (${r.status})" } }
+    false
 }
 
 /// Deletes one torrent and its files. The hash check matters: qBittorrent also accepts "all".
