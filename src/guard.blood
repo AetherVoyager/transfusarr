@@ -185,31 +185,50 @@ pub fn is_off(now: u64, want: u64) -> bool { now == 0 || now > want + want / 4 |
 
 priv fn is_fetching(h: Held) -> bool { h.left > 0 && (h.state == "stalledDL" || h.state == "downloading" || h.state == "metaDL" || h.state == "forcedDL") }
 
-/// Notes when each unfinished download last made progress.
+/// A download that got less than this in an hour no longer keeps others waiting.
+pub const PACE: u64 = 104_857_600
+
+priv fn follow(w: Watch, left: u64, now: u64) -> Watch {
+    let from = if w.from == 0 { w.since } else { w.from }
+    let had = if w.from == 0 { w.left } else { w.had }
+    // More left than before: its size was not known yet, or a check found bad data.
+    if left > had || had - left >= PACE { from = now; had = left }
+    Watch { hash: w.hash.clone(), left: left, since: if w.left == left { w.since } else { now }, from: from, had: had, queued: w.queued }
+}
+
+/// Notes when each unfinished download last made progress. Going in or out of its client's queue starts it afresh.
 pub fn watch(old: Vec<Watch>, held: Vec<Held>, now: u64) -> Vec<Watch> {
     let out: Vec<Watch> = []
     for h in held {
-        if !is_fetching(h) { continue }
-        let since = now
-        for w in old { if w.hash == h.hash && w.left == h.left { since = w.since } }
-        out.push(Watch { hash: h.hash.clone(), left: h.left, since: since })
+        let queued = h.left > 0 && h.state == "queuedDL"
+        if !is_fetching(h) && !queued { continue }
+        let it = Watch { hash: h.hash.clone(), left: h.left, since: now, from: now, had: h.left, queued: queued }
+        for w in old { if w.hash == h.hash && w.queued == queued { it = follow(w, h.left, now) } }
+        out.push(it)
     }
     out
 }
 
+/// Hours without progress. One in its client's queue is not idle: it has not had its turn.
 pub fn idle_h(w: Vec<Watch>, hash: str, now: u64) -> u64 {
-    for x in w { if x.hash == hash && now > x.since { return (now - x.since) / 3600 } }
+    for x in w { if x.hash == hash && !x.queued && now > x.since { return (now - x.since) / 3600 } }
     0
 }
 
+/// True when a download took more than an hour for its last 100 MB, or was queued that long.
+pub fn is_slow(w: Vec<Watch>, hash: str, now: u64) -> bool {
+    for x in w { if x.hash == hash { return now >= 3600 + if x.from == 0 { x.since } else { x.from } } }
+    false
+}
+
 /// Downloads that keep one client busy: what it is fetching, and grabs it may not have listed yet.
-/// One without progress for an hour does not count, or a dead torrent would hold up all others.
+/// A slow one does not count, or a dead or crawling torrent would hold up all others.
 /// `listed` is when the client last told its torrents; `of` are the trackers whose torrents it gets,
 /// for grabs that do not say where they went.
 pub fn active(s: State, held: Vec<Held>, client: str, of: Vec<str>, listed: u64, now: u64) -> u64 {
     let n: u64 = 0
     for h in held {
-        if h.client == client && (is_fetching(h) || h.state == "queuedDL") && idle_h(s.watch, h.hash, now) == 0 { n += 1 }
+        if h.client == client && (is_fetching(h) || h.state == "queuedDL") && !is_slow(s.watch, h.hash, now) { n += 1 }
     }
     for g in s.grabs { if g.live && (g.client == client || (g.client.is_empty() && of.contains(g.tracker))) && g.at + 30 >= listed && g.at + 600 > now { n += 1 } }
     n

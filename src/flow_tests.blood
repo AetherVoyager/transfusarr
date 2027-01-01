@@ -219,3 +219,38 @@ test "a state from before the hourly counts gets them from its releases" {
     transfusarr.recount_lately(mut s)
     assert transfusarr.lately(s, "skipped", 91 * 3600) == 1 && s.skipped == 300
 }
+
+priv fn line(id: str, status: str) -> transfusarr.Rel { transfusarr.Rel { at: 5, tracker: "demo", name: "N$id", size: 1, status: status.clone(), id: id.clone() } }
+
+test "what happened to a release replaces its waiting line" {
+    let s = transfusarr.State {}
+    transfusarr.add_rel(mut s, line("1", "waiting"))
+    transfusarr.add_rel(mut s, line("2", "waiting"))
+    transfusarr.add_rel(mut s, transfusarr.Rel { tracker: "other", ..line("1", "waiting") })
+    transfusarr.add_rel(mut s, line("1", "grabbed"))
+    assert s.rels.len() == 3 && s.rels[0].id == "2" && s.rels[1].tracker == "other" && s.rels[2].status == "grabbed"
+}
+
+test "a waiting release is remembered until it is settled" {
+    let s = transfusarr.State { seen: [transfusarr.Seen { tracker: "demo" }] }
+    let w = transfusarr.Wait { at: 5, tracker: "demo", id: "1", name: "N", size: 1 }
+    assert transfusarr.add_wait(mut s, w) && !transfusarr.add_wait(mut s, w)
+    assert transfusarr.add_wait(mut s, transfusarr.Wait { tracker: "other", ..w.clone() })
+    let again = std.json.decode<transfusarr.State>(std.json.encode(s))?
+    assert again.wait.len() == 2
+    transfusarr.mark_seen(mut s, 0, "1")
+    assert s.wait.len() == 1 && s.wait[0].tracker == "other"
+    transfusarr.add_rel(mut s, transfusarr.Rel { tracker: "other", ..line("1", "waiting") })
+    transfusarr.forget_waits(mut s, ["demo"])
+    assert s.wait.is_empty() && s.rels[0].status == "skipped"
+}
+
+test "waiting lines of an older version are tidied or taken up" {
+    let s = transfusarr.State { seen: [transfusarr.Seen { tracker: "demo", ids: ["1"] }], rels: [line("1", "waiting"), line("2", "waiting"), line("1", "grabbed")] }
+    transfusarr.adopt_waits(mut s)
+    assert s.rels.len() == 2 && s.rels[0].id == "2" && s.rels[1].status == "grabbed"
+    assert s.wait.len() == 1 && s.wait[0].id == "2" && s.wait[0].at == 5
+    // The next start changes nothing.
+    transfusarr.adopt_waits(mut s)
+    assert s.rels.len() == 2 && s.wait.len() == 1
+}
