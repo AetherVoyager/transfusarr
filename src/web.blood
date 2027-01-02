@@ -700,13 +700,13 @@ priv fn out_link(url: str, text: str) -> str { "<a href='$url' target='_blank' r
 
 /// What this is, which version runs, where to get help, and whose work is in it.
 pub fn about(l: Live, now: u64) -> str {
-    let h = "<div class='panel'><h2>Transfusarr $VERSION</h2><p>Grabs new releases from your trackers, seeds them for as long as the site asks, then makes room for the next one.</p><p class='dim'>Named after what seeding is: taking some in and giving it back.</p><dl class='facts about'>"
+    let h = "<div class='panel'><h2>Transfusarr $VERSION</h2><p>Grabs new releases from your trackers, seeds them for as long as the site asks, then makes room for the next one.</p><p class='dim'>Named after what seeding is: taking some in and giving it back.</p><dl class='facts roomy'>"
     if l.started > 0 { h.push("<dt>Started</dt><dd>${ago(l.started, now)}</dd>") }
     h.push("<dt>This version</dt><dd>${out_link("$REPO/releases/tag/v$VERSION", "What changed")}</dd>")
     h.push("<dt>Newer versions</dt><dd>${out_link("$REPO/releases", "All releases")}. Transfusarr does not look for updates by itself</dd>")
     h.push("<dt>Help</dt><dd>${out_link("$REPO#readme", "Read the guide")} or ${out_link("$REPO/issues", "report a problem")}</dd>")
     h.push("<dt>Source code</dt><dd>${out_link(REPO, "On GitHub")}, under the ${out_link("$REPO/blob/main/LICENSE", "MIT License")}</dd></dl></div>")
-    h.push("<div class='panel'><h2>Credits</h2><dl class='facts about'>")
+    h.push("<div class='panel'><h2>Credits</h2><dl class='facts roomy'>")
     h.push("<dt>${out_link("https://blood-lang.org", "Blood")}</dt><dd>The language, its web server and its HTTPS client, by Anomaly. The look here is a tribute to its website. Transfusarr is not made or endorsed by Anomaly</dd>")
     h.push("<dt>${out_link("https://github.com/aws/aws-lc", "AWS-LC")}</dt><dd>Amazon's cryptography library, for HTTPS and password hashing</dd>")
     h.push("<dt>${out_link("https://github.com/Prowlarr/Indexers", "Prowlarr")}</dt><dd>Its public tracker definitions, where addresses and seeding days were looked up</dd>")
