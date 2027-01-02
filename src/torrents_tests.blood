@@ -1,0 +1,68 @@
+namespace transfusarr.torrents_tests
+
+priv const H: str = "0123456789abcdef0123456789abcdef01234567"
+
+priv fn held(name: str, tracker: str, client: str, left: u64, up: u64) -> transfusarr.Held {
+    transfusarr.Held { hash: name.clone(), name: name.clone(), category: tracker.clone(), tags: "transfusarr", state: if left > 0 { "downloading" } else { "uploading" }, size: 10 * transfusarr.GB, uploaded: up * transfusarr.GB, seeded_s: 0, left: left, up_limit: 0, client: client.clone() }
+}
+
+priv fn setup() -> (Option<transfusarr.Config>, Vec<transfusarr.Row>) {
+    let t = transfusarr.Tracker { name: "blu", url: "https://t.example", days: 7, rule: "either", ratio_pct: 200 }
+    let c: Option<transfusarr.Config> = .Some(transfusarr.Config { limits: transfusarr.Limits {}, trackers: [t.clone(), transfusarr.Tracker { name: "aither", ..t.clone() }] })
+    let all: Vec<transfusarr.Held> = [held("Dune.2160p", "blu", "a", 0, 3), held("Alien.1080p", "aither", "a", 0, 25), transfusarr.Held { down_speed: 5, ..held("Heat.2160p", "blu", "b", 5, 0) }, held("dark.1080p", "aither", "b", 0, 3)]
+    let rows = transfusarr.rows_of(transfusarr.State { keep: ["Alien.1080p"] }, c, all, 1000)
+    (c, rows)
+}
+
+priv fn names(v: transfusarr.View) -> str {
+    let (c, rows) = setup()
+    let out = ""
+    for r in transfusarr.listed(v, c, rows) { out.push("${r.h.name.split(".")[0]} ") }
+    out.trim().clone()
+}
+
+test "the address keeps the filters, and nothing odd gets in" {
+    let f: Vec<(str, str)> = [("show", "done"), ("tracker", "a&b='x"), ("q", "one two"), ("sort", "size"), ("down", "1"), ("pick", H.clone())]
+    let v = transfusarr.view_of(f)
+    let url = transfusarr.view_url(v)
+    assert url.starts_with("/torrents?show=done&tracker=a%26b") && !url.contains(" ")
+    let again = transfusarr.view_of(http.Form.parse(transfusarr.view_query(v)))
+    assert transfusarr.view_url(again) == url && again.tracker == "a&b='x" && again.q == "one two" && again.down
+    let odd = transfusarr.view_of([("show", "x"), ("sort", "x"), ("down", "1"), ("pick", "x")])
+    assert transfusarr.view_url(odd) == "/torrents"
+}
+
+test "filters work together" {
+    assert names(transfusarr.View { tracker: "blu" }) == "Heat Dune"
+    assert names(transfusarr.View { tracker: "aither", client: "b" }) == "dark"
+    assert names(transfusarr.View { show: "done" }) == "Alien" && names(transfusarr.View { show: "kept" }) == "Alien"
+    assert names(transfusarr.View { show: "active" }) == "Heat"
+    assert names(transfusarr.View { q: "2160P dune" }) == "Dune" && names(transfusarr.View { q: "dune alien" }) == ""
+    // A group's own counts leave out its own filter.
+    let (_, rows) = setup()
+    let v = transfusarr.View { tracker: "blu", client: "a" }
+    let n: u64 = 0
+    for r in rows { if transfusarr.passes(v, r, "tracker") { n += 1 } }
+    assert n == 2
+}
+
+test "columns sort both ways, and equal rows keep their order" {
+    assert names(transfusarr.View { sort: "name" }) == "Alien dark Dune Heat"
+    assert names(transfusarr.View { sort: "name", down: true }) == "Heat Dune dark Alien"
+    assert names(transfusarr.View { sort: "sent", down: true }) == "Alien Dune dark Heat"
+    assert names(transfusarr.View { sort: "sent" }) == "Heat Dune dark Alien"
+    assert names(transfusarr.View { sort: "left" }) == "Alien Dune dark Heat"
+}
+
+test "buttons go back to the same filters" {
+    let .Some((_, keep, _)) = transfusarr.command(20, "", [("hash", H.clone()), ("on", "1"), ("view", "tracker=blu&pick=$H")]) else { assert false; return }
+    assert keep == "/torrents?tracker=blu&pick=$H"
+    let .Some((_, gone, _)) = transfusarr.command(21, "", [("hash", H.clone()), ("view", "tracker=blu&pick=$H")]) else { assert false; return }
+    assert gone == "/torrents?tracker=blu"
+    let .Some((_, away, _)) = transfusarr.command(21, "", [("hash", H.clone()), ("view", "//evil.example")]) else { assert false; return }
+    assert away == "/torrents"
+}
+
+test "speeds are short" {
+    assert transfusarr.speed(0) == "" && transfusarr.speed(900) == "900 B/s" && transfusarr.speed(2048) == "2 KB/s" && transfusarr.speed(1_572_864) == "1.5 MB/s"
+}

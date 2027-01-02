@@ -23,7 +23,7 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 - **Patient with slow seedboxes.** A downloader that freezes on a busy disk is shown as slow, not as lost, and gets nothing new until it answers. You can also limit how many downloads run at once: releases over the limit wait up to a day for their turn, and a download that barely moves does not hold them up.
 - **Watches the disk.** It never takes a release that would not fit.
 - **Leaves your torrents alone.** It only touches what it added itself, marked with a tag (qBittorrent) or a label (Transmission, Deluge).
-- **Shows what may go.** The Torrents page says how long each torrent still has to seed, and which ones have met their rule.
+- **Shows what may go.** The Torrents page says how long each torrent still has to seed, and which ones have met their rule. You can filter, search and sort them, and click one for its details.
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.
 - **Is small.** One program without a database, using about 13 MB of memory in our tests.
 
