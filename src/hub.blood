@@ -24,6 +24,8 @@ pub struct ClientNow {
 }
 
 pub struct Live {
+    /// When the program was started.
+    pub started: u64 = 0
     pub gate: Gate = Gate {}
     pub todo: Vec<Cmd> = []
     /// Result of the last connection test.

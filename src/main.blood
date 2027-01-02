@@ -997,7 +997,7 @@ pub fn main() -> u8 {
             gate.code = random_hex(6) catch { e => { say(e.why); return 1 } }
             say("First start. Open the page and enter this setup code: ${gate.code}")
         }
-        let hub: std.sync.Shared<std.sync.Mutex<Live>> = std.sync.Shared.new_mutex<Live>(Live { state: s.clone(), gate: gate })
+        let hub: std.sync.Shared<std.sync.Mutex<Live>> = std.sync.Shared.new_mutex<Live>(Live { started: now_s(), state: s.clone(), gate: gate })
         defer std.sync.Shared.release_mutex(move hub)
         scope {
             let a = fork { run_engine(hub, s.clone()) }
