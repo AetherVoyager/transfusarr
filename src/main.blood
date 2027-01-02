@@ -372,9 +372,9 @@ priv fn steer_plan(c: Config, mut s: State, n: Net, one: Link)
         if r is .Err(e) { if failed.is_empty() { failed = "${l.name}: ${e.why}" } }
     }
     let whose = if one.plan.is_empty() { "" } else { "${one.plan}: " }
-    if rate is .Some(_) && !was { set_slowed(mut s, one.plan, true); note(mut s, "${whose}upload brake on: ${gb(one.up)} of ${limits.cap_30d_gb} GB used") }
+    if rate is .Some(_) && !was { set_slowed(mut s, one.plan, true); note(mut s, "${whose}uploads slowed: ${gb(one.up)} of ${limits.cap_30d_gb} GB used") }
     // Limits that could not be lifted are tried again.
-    if rate is .None && failed.is_empty() { set_slowed(mut s, one.plan, false); note(mut s, "${whose}upload brake off: ${gb(one.up)} used") }
+    if rate is .None && failed.is_empty() { set_slowed(mut s, one.plan, false); note(mut s, "${whose}uploads back to full speed: ${gb(one.up)} used") }
     if !failed.is_empty() { fail Oops { why: failed } }
 }
 

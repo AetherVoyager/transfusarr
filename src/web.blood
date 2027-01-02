@@ -441,7 +441,7 @@ pub fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let braked = ""
     for p in l.plans { if p.slowed { if !braked.is_empty() { braked.push(", ") }; braked.push(plan_title(p.name)) } }
     let of = if cap == 0 { "uploaded in the last 30 days" } else { "of $cap GB uploaded in the last 30 days" }
-    let slowed = if braked.is_empty() { "" } else if l.plans.len() == 1 { "<p class='warn'>The brake is on: uploads are slowed to stay within your plan.</p>" } else { "<p class='warn'>The brake is on for ${esc(braked)}: uploads are slowed to stay within the plan.</p>" }
+    let slowed = if braked.is_empty() { "" } else if l.plans.len() == 1 { "<p class='warn'>Uploads are slowed to stay within your limit.</p>" } else { "<p class='warn'>Uploads are slowed to stay within the limit: ${esc(braked)}.</p>" }
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
     let live = if sending(c, l.held).is_empty() { "" } else { " live" }
     let h = "<div class='pulse'><div class='vessel$live' aria-hidden='true'><svg width='0' height='0' style='position:absolute'><clipPath id='drop'><path d='$DROP'/></clipPath></svg>${vessel("upload", fill)}</div><div><p class='figure' data-count>${gb(up)}</p><p class='lead'>$of</p>$slowed<ul class='counts'>"
@@ -450,8 +450,8 @@ pub fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     }
     h.push("<li class='dim'>last 24 hours</li></ul></div><dl class='facts'>")
     if c is .Some(x) {
-        let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what it would take" }
-        let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only noting what is done" }
+        let g = if x.grab { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, only logs what it would grab" }
+        let r = if x.remove { "<span class='ok'>on</span>" } else { "<span class='warn'>off</span>, finished torrents stay" }
         h.push("<dt>Grabbing</dt><dd>$g</dd><dt>Removing</dt><dd>$r</dd>")
     }
     // Several may sit on one disk, so their free space cannot be added up; each shows its own below.
@@ -489,7 +489,7 @@ priv fn filters(c: Config) -> str {
     let h = "<ul class='rows'>"
     for t in c.trackers {
         let state = if t.enabled { "<span class='stamp listening'>on</span>" } else { "<span class='stamp'>off</span>" }
-        let free = if t.freeleech_only { "freeleech only" } else { "any download cost" }
+        let free = if t.freeleech_only { "freeleech only" } else { "freeleech or not" }
         h.push("<li><div><div class='name'><a href='/filters/${esc(t.name)}'>${esc(t.name)}</a></div><div class='meta'><span>${t.min_gb} to ${t.max_gb} GB</span><span>$free</span><span>${if t.max_per_day == 0 { "no daily limit" } else { "up to ${t.max_per_day} a day" }}</span><span>removed after: ${rule_words(t)}</span></div></div><div class='side'>$state</div></li>")
     }
     h.push("</ul>")
@@ -509,7 +509,7 @@ priv fn filter_form(t: Tracker) -> str {
     let h = "<form method='post' action='/filters/${esc(t.name)}'><div class='panel'><h2>What to grab</h2><div class='fields'>"
     h.push(input("Smallest size (GB)", "min_gb", "number", "${t.min_gb}", ""))
     h.push(input("Largest size (GB)", "max_gb", "number", "${t.max_gb}", ""))
-    h.push(input("Most grabs in 24 hours", "max_per_day", "number", "${t.max_per_day}", "0 means no limit"))
+    h.push(input("Max grabs in 24 hours", "max_per_day", "number", "${t.max_per_day}", "0 means no limit"))
     h.push(input("Name must contain", "must", "text", join_words(t.must), "Separate words with commas; all must match"))
     h.push(input("Name must not contain", "never", "text", join_words(t.never), "Separate words with commas; any one skips it"))
     h.push(check("Freeleech only", "freeleech_only", t.freeleech_only, "Skip releases that count against your download"))
@@ -518,7 +518,7 @@ priv fn filter_form(t: Tracker) -> str {
     h.push(input("Extra hours", "extra_h", "number", "${t.extra_h}", "Safety margin: the site's own count can run behind"))
     h.push(input("Ratio", "ratio", "text", ratio(t.ratio_pct), "2.00 means uploaded twice its size"))
     h.push("<label>Remove when<select name='rule'>")
-    for o in [("days", "The days are done"), ("either", "The days or the ratio are done"), ("both", "The days and the ratio are done")] {
+    for o in [("days", "The days are met"), ("either", "The days or the ratio is met"), ("both", "Both are met")] {
         let on = if o.0 == t.rule { " selected" } else { "" }
         h.push("<option value='${o.0}'$on>${o.1}</option>")
     }
@@ -539,7 +539,7 @@ priv fn add_form(c: Config) -> str {
         if is_checked(k.name) { checked.push(o) } else { rest.push(o) }
     }
     if !checked.is_empty() { checked = "<optgroup label='Tried with a real account'>$checked</optgroup>" }
-    let h = "<form class='panel add' method='post' action='/settings/add'><h2>Add a tracker</h2><p class='dim'>Pick yours and paste its API key. The key is tested first, and saved only if it works.</p><div class='fields'><label>Tracker<select name='pick' required><option value=''>Choose</option><option value='torznab'>Other (Prowlarr, Jackett)</option><option value='other'>Another UNIT3D tracker</option>$checked<optgroup label='Not tried yet'>$rest</optgroup></select><small>The days are the site's seeding rule as we know it. Compare them with the site's own rules page</small></label>"
+    let h = "<form class='panel add' method='post' action='/settings/add'><h2>Add a tracker</h2><p class='dim'>Pick yours and paste its API key. The key is tested first, and saved only if it works.</p><div class='fields'><label>Tracker<select name='pick' required><option value=''>Choose</option><option value='torznab'>Other (Prowlarr, Jackett)</option><option value='other'>Another UNIT3D tracker</option>$checked<optgroup label='Not tried yet'>$rest</optgroup></select><small>Seeding days as we know them. Check them on the site's rules page</small></label>"
     h.push(input("API key", "token", "password", "", "From your profile on the site, or from Prowlarr's or Jackett's settings. Not the RSS key or the passkey"))
     h.push("</div><div class='fields custom'>")
     h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -"))
@@ -560,14 +560,14 @@ priv fn irc_form(t: Tracker, l: Live) -> str {
     let open = if known || t.irc.enabled { " open" } else { "" }
     let h = "<details class='panel' id='irc-${esc(t.name)}'$open><summary><h2>${esc(t.name)} on IRC</h2><span class='$cls'>${esc(state)}</span></summary>"
     if !problem.is_empty() { h.push("<p class='bad'>${esc(problem)}</p>") }
-    if t.irc.enabled { h.push("<p class='dim'>Heard $count since it connected.</p>") }
+    if t.irc.enabled { h.push("<p class='dim'>Announces heard since it connected: $count.</p>") }
     if known { h.push("<p class='dim'>The server, channel and announcer are filled in as we know them. Add your nick; the site's wiki says whether it needs an account.</p>") }
     h.push("<form method='post' action='/settings/irc/${esc(t.name)}'><div class='fields'>")
     h.push(input("Server", "server", "text", i.server, "Always over TLS"))
     h.push(input("Port", "port", "number", "${i.port}", ""))
     h.push(input("Channel", "channel", "text", i.channel, "Starts with #"))
     h.push(input("Announcer", "from", "text", i.from, "The bot's nick. Anyone else is ignored"))
-    h.push(input("Your nick", "nick", "text", i.nick, "Not the one you chat with: use a second one, such as yourname-bot"))
+    h.push(input("Your nick", "nick", "text", i.nick, "Use a second nick, such as yourname-bot, not the one you chat with"))
     h.push(input("Account", "account", "text", i.account, "NickServ or SASL account, if it differs from the nick"))
     h.push(input("Password", "pass", "password", "", if i.pass.is_empty() { "Your NickServ password, or the site's IRC token. Empty: no sign-in" } else { "Saved. Leave empty to keep it" }))
     h.push(input("Invite", "invite", "password", "", if i.invite.is_empty() { "Only if the channel needs one: the bot's nick, then what to send it" } else { "Saved. Leave empty to keep it" }))
@@ -591,7 +591,7 @@ priv fn matrix_form(t: Tracker, l: Live) -> str {
     if !now.code.is_empty() {
         h.push("<p>Open the sign-in page, check that it shows this code, and approve:</p><p class='code'>${esc(now.code)}</p><p><a class='btn' href='${esc(now.link)}' target='_blank' rel='noreferrer'>Open the sign-in page</a></p>")
     }
-    if t.matrix.enabled { h.push("<p class='dim'>Heard ${now.count} since it connected.</p>") }
+    if t.matrix.enabled { h.push("<p class='dim'>Announces heard since it connected: ${now.count}.</p>") }
     if known { h.push("<p class='dim'>The room is filled in as we know it.</p>") }
     h.push("<form method='post' action='/settings/room/$n'><div class='fields'>")
     h.push(input("Matrix server", "homeserver", "text", m.homeserver, "Starts with https://"))
@@ -629,13 +629,13 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     // Not set yet: offer what we know of the site's rule.
     let rule = t.days
     if rule == 0 { for k in known() { if k.name == t.name { rule = k.days } } }
-    h.push(input("Required seeding days", "days", "number", if rule == 0 { "" } else { "$rule" }, "From the site's hit-and-run rule. Check it on the site: nothing is removed earlier"))
-    h.push(input("Look for new releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "A backup for missed announces. This is not the seeding time"))
+    h.push(input("Required seeding days", "days", "number", if rule == 0 { "" } else { "$rule" }, "From the site's hit-and-run rule. Check it on the site"))
+    h.push(input("Check for releases every (minutes)", "poll_min", "number", "${(t.poll_s + 59) / 60}", "Backup for missed announces"))
     if c.clients.len() > 1 {
         let now_in = if client_of(c, t) is .Some(q) { q.name.clone() } else { "" }
         h.push("<label>Downloader<select name='client'><option value='*'${if t.spread { " selected" } else { "" }}>Share among all</option>")
         for q in c.clients { h.push("<option value='${esc(q.name)}'${if !t.spread && q.name == now_in { " selected" } else { "" }}>${esc(q.name)}</option>") }
-        h.push("</select><small>For new torrents; those it already has stay where they are. Shared: each release goes to the one with the highest priority that has room</small></label>")
+        h.push("</select><small>For new torrents only. Shared: the highest priority with room gets it</small></label>")
     }
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
@@ -667,10 +667,10 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
     h.push(input("Address", "url", "text", q.url, "https://, or http:// on this machine or your own network"))
     if q.kind != "deluge" { h.push(input("User", "user", "text", q.user, "")) }
     h.push(input("Password", "pass", "password", "", if q.pass.is_empty() { "Not set" } else { "Saved. Leave empty to keep it" }))
-    if c.clients.len() > 1 { h.push(input("Priority", "priority", "number", "${q.priority}", "For trackers that share all downloaders: the highest number with room goes first. Equal numbers take turns")) }
+    if c.clients.len() > 1 { h.push(input("Priority", "priority", "number", "${q.priority}", "For shared trackers: the highest number goes first, equal numbers take turns")) }
     if c.clients.len() > 1 || !plan_of(q).is_empty() {
-        h.push(input("Its own plan's 30-day upload (GB)", "cap_30d_gb", "number", "${q.cap_30d_gb}", "For a downloader with a plan of its own. 0 in both: it shares the limits under General"))
-        h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${q.max_upload_30d_gb}", "From here its uploads are slowed to stay within its plan"))
+        h.push(input("Upload limit (GB per 30 days)", "cap_30d_gb", "number", "${q.cap_30d_gb}", "Leave both at 0 to use the limit under General"))
+        h.push(input("Stop grabbing at (GB per 30 days)", "max_upload_30d_gb", "number", "${q.max_upload_30d_gb}", "Its uploads are also slowed from here on"))
     }
     h.push("</div><div class='row'><button>Save</button><button class='quiet' formaction='/settings/test-client/$n'>Test, then save</button></div></form>")
     let used = ""
@@ -684,7 +684,7 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
 
 priv fn add_client(first: bool) -> str {
     let h = "<form class='panel' method='post' action='/settings/add-client'><h2>${if first { "Add your downloader" } else { "Add another downloader" }}</h2><p class='dim'>It is tested first, and saved only if it works.${if first { "" } else { " Afterwards, choose under Trackers which one each tracker uses, or let them share." }}</p><div class='fields'><label>Program<select name='kind' required><option value=''>Choose</option><option value='qbittorrent'>qBittorrent</option><option value='transmission'>Transmission (3.00 or later)</option><option value='deluge'>Deluge (2 or later)</option></select><small>Deluge needs its Label plugin switched on</small></label>"
-    h.push(input("Address", "url", "text", "", "Of its Web UI, such as http://127.0.0.1:8080. Usual ports: qBittorrent 8080, Transmission 9091, Deluge 8112"))
+    h.push(input("Address", "url", "text", "", "Its Web UI, such as http://127.0.0.1:8080. Usual ports: qBittorrent 8080, Transmission 9091, Deluge 8112"))
     h.push(input("User", "user", "text", "", "Deluge has none"))
     h.push(input("Password", "pass", "password", "", ""))
     h.push(input("Short name", "name", "text", "", "a-z, 0-9 and -. Empty: the program's name"))
@@ -730,14 +730,14 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
         },
         _ => {
             h.push("<form method='post' action='/settings/app'><div class='panel'><h2>Switches</h2><div class='fields'>")
-            h.push(check("Grab releases", "grab", c.grab, "Off: only notes what it would grab"))
-            h.push(check("Remove finished torrents", "remove", c.remove, "On: deletes its own torrents and their files when the rule is met"))
+            h.push(check("Grab releases", "grab", c.grab, "Off: only logs what it would grab"))
+            h.push(check("Remove finished torrents", "remove", c.remove, "Deletes its own torrents and their files once their rule is met"))
             h.push("</div></div><div class='panel'><h2>Limits</h2><div class='fields'>")
-            h.push(input("Keep free on the disk (GB)", "min_free_gb", "number", "${c.limits.min_free_gb}", ""))
-            h.push(input("Your plan's 30-day upload (GB)", "cap_30d_gb", "number", "${c.limits.cap_30d_gb}", if c.clients.len() > 1 { "0 means no limit. Downloaders with their own limit do not count here" } else { "0 means no limit" }))
-            h.push(input("Stop grabbing above this 30-day upload (GB)", "max_upload_30d_gb", "number", "${c.limits.max_upload_30d_gb}", "From here uploads are slowed to stay within the plan. 0 means no limit"))
-            h.push(input("Report a stuck download after (hours)", "stuck_h", "number", "${c.limits.stuck_h}", "After 72 hours, one below 5% is removed"))
-            h.push(input("Downloads at once, per downloader", "max_active", "number", "${c.limits.max_active}", "New releases wait until one is done. For a slow disk, 1 or 2. 0 means no limit"))
+            h.push(input("Keep free on disk (GB)", "min_free_gb", "number", "${c.limits.min_free_gb}", ""))
+            h.push(input("Upload limit (GB per 30 days)", "cap_30d_gb", "number", "${c.limits.cap_30d_gb}", if c.clients.len() > 1 { "0 means no limit. For all downloaders without their own" } else { "0 means no limit" }))
+            h.push(input("Stop grabbing at (GB per 30 days)", "max_upload_30d_gb", "number", "${c.limits.max_upload_30d_gb}", "Uploads are also slowed from here on. 0 means no limit"))
+            h.push(input("Report stuck downloads after (hours)", "stuck_h", "number", "${c.limits.stuck_h}", "Below 5% and stuck for 72 hours: removed"))
+            h.push(input("Max downloads at once", "max_active", "number", "${c.limits.max_active}", "Per downloader. Use 1 or 2 for a slow disk. 0 means no limit"))
             h.push("</div></div><button>Save settings</button></form>")
             h.push("<div class='panel' style='margin-top:1.5rem'><h2>Animations</h2><p class='dim'>For this browser only. They follow your system's setting until you change it here.</p><p><button id='motion' class='quiet' type='button' hidden></button></p></div>")
         },
@@ -767,9 +767,29 @@ priv fn raw(f: Vec<(str, str)>, key: str) -> str {
     ""
 }
 
+/// A number field as the page calls it, for messages.
+priv fn field_title(key: str) -> str {
+    match key {
+        "min_gb" => "the smallest size",
+        "max_gb" => "the largest size",
+        "max_per_day" => "the max grabs in 24 hours",
+        "days" => "the required seeding days",
+        "extra_h" => "the extra hours",
+        "poll_min" => "the minutes between checks",
+        "port" => "the port",
+        "priority" => "the priority",
+        "min_free_gb" => "the space to keep free",
+        "cap_30d_gb" => "the upload limit",
+        "max_upload_30d_gb" => "the number under Stop grabbing at",
+        "stuck_h" => "the hours for stuck downloads",
+        "max_active" => "the max downloads at once",
+        _ => key.clone(),
+    }
+}
+
 priv fn num(f: Vec<(str, str)>, key: str, most: u64) -> u64 fails { Oops } {
-    let n = std.num.parse_u64(get(f, key)) catch { _ => fail Oops { why: "$key must be a whole number" } }
-    if n > most { fail Oops { why: "$key is too large" } }
+    let n = std.num.parse_u64(get(f, key)) catch { _ => fail Oops { why: "${field_title(key)} must be a whole number" } }
+    if n > most { fail Oops { why: "${field_title(key)} is too large" } }
     n
 }
 
