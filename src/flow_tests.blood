@@ -77,6 +77,7 @@ test "the list of grabs stays bounded" {
 test "page escapes names" {
     assert transfusarr.esc("<b a=\"1\">&") == "&lt;b a=&quot;1&quot;&gt;&amp;"
     assert transfusarr.gb(transfusarr.GB * 15 / 10) == "1.5 GB" && transfusarr.gb(31_457_280) == "30 MB"
+    assert transfusarr.gb(transfusarr.GB * 999 / 10) == "99.9 GB" && transfusarr.gb(transfusarr.GB * 7087 / 10) == "709 GB" && transfusarr.of_cap(0, 50) == "0 MB of 50.0 GB"
 }
 
 test "forms change only what they should" {

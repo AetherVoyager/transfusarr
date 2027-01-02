@@ -175,7 +175,7 @@ pub fn all_plans(p: Vec<PlanNow>) -> (u64, u64) {
 pub fn plan_title(name: str) -> str { if name.is_empty() { "shared limit" } else { name.clone() } }
 
 /// "12.0 GB of 250 GB", or just the first part when no limit is set.
-pub fn of_cap(up: u64, cap_gb: u64) -> str { if cap_gb == 0 { gb(up) } else { "${gb(up)} of $cap_gb GB" } }
+pub fn of_cap(up: u64, cap_gb: u64) -> str { if cap_gb == 0 { gb(up) } else { "${gb(up)} of ${gb(cap_gb * GB)}" } }
 
 /// Each torrent's share. Never 0, which would mean "no limit"; a trickle still counts as seeding.
 pub fn share(rate: u64, torrents: u64) -> u64 { std.num.max<u64>(rate / std.num.max<u64>(torrents, 1), 256) }

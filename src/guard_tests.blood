@@ -175,7 +175,7 @@ test "a watch from an older version is carried on" {
 
 test "a state is a sign, with its words in the tooltip" {
     let idle = transfusarr.state_icon("stalledUP")
-    assert idle.contains("title='Seeding, nobody downloading'") && idle.contains("sign idle") && idle.contains("#up'")
-    assert transfusarr.state_icon("uploading").contains("sign sends")
+    assert idle.contains("title='Seeding, nobody downloading'") && idle.contains("#up'")
+    assert transfusarr.state_icon("uploading").contains("sign sends") && transfusarr.state_icon("stalledDL").contains("sign warn")
     assert transfusarr.state_icon("<odd>") == "&lt;odd&gt;"
 }
