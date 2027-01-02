@@ -41,7 +41,7 @@ pub fn split_words(s: str) -> Vec<str> {
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
 pub const VERSION: str = "0.4.3"
 /// Goes up when the styles or icons change between versions, because browsers keep them for a week.
-priv const LOOK: str = "3"
+priv const LOOK: str = "4"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
@@ -162,19 +162,21 @@ pub fn part(now: u64, whole: u64) -> str {
     if pct >= 100 { "1" } else if pct < 10 { "0.0$pct" } else { "0.$pct" }
 }
 
-priv fn state_words(state: str) -> str {
-    match state {
-        "uploading" | "forcedUP" => "seeding",
-        "stalledUP" => "seeding, nobody downloading",
-        "queuedUP" | "queuedDL" => "queued",
-        "downloading" | "forcedDL" => "downloading",
-        "stalledDL" => "downloading, waiting for peers",
-        "metaDL" | "forcedMetaDL" => "fetching details",
-        "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => "paused",
-        "checkingUP" | "checkingDL" | "checkingResumeData" => "checking files",
-        "missingFiles" => "files are missing",
-        _ => esc(state),
+/// A torrent's state as a small icon that moves while data does. The words are in its tooltip, and for screen readers.
+pub fn state_icon(state: str) -> str {
+    let (name, look, words) = match state {
+        "uploading" | "forcedUP" => ("up", "sends", "Seeding, uploading now"),
+        "stalledUP" => ("up", "idle", "Seeding, nobody downloading"),
+        "queuedUP" | "queuedDL" => ("clock", "", "Queued"),
+        "downloading" | "forcedDL" => ("down", "gets", "Downloading"),
+        "stalledDL" => ("down", "idle warn", "Downloading, waiting for peers"),
+        "metaDL" | "forcedMetaDL" => ("find", "idle", "Fetching details"),
+        "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => ("pause", "", "Paused"),
+        "checkingUP" | "checkingDL" | "checkingResumeData" => ("check", "turns", "Checking files"),
+        "missingFiles" => ("alert", "bad", "Files are missing"),
+        _ => { return esc(state) },
     }
+    "<span class='sign $look' role='img' aria-label='$words' title='$words'>${icon(name)}</span>"
 }
 
 /// "2 d 4 h"
@@ -238,7 +240,7 @@ priv fn torrent_line(s: State, c: Option<Config>, t: Held, now: u64) -> str {
             if tracker_of(c, t) is .Some(k) && !goal.is_empty() && ratio_pct(t) < k.ratio_pct { if days.is_empty() { goal } else { "$days ${if k.rule == "both" { "and" } else { "or" }} $goal" } } else if days.is_empty() { "<span class='dim'>checking</span>" } else { days }
         }
         else { "<span class='warn'>days not set</span>" }
-    "<tr data-key='${esc(t.hash)}'><td class='what'>${esc(t.name)}<div class='meta'>${held_by(c, t)}${caution(s, c, t, now)}</div></td><td data-th='Size'>${gb(t.size)}</td><td class='far' data-th='Progress'>${bar(c, t)}<small>$far</small></td><td class='state' data-th='Status'>${state_words(t.state)}</td><td data-th='Ratio'>${ratio(ratio_pct(t))}</td><td data-th='Uploaded'>${gb(t.uploaded)}</td><td data-th='Time left'>$rest</td><td class='does'><div><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip' aria-label='$word ${esc(t.name)}'>${icon("keep")}</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove' title='Remove' aria-label='Remove ${esc(t.name)}'>${icon("remove")}</a></div></td></tr>"
+    "<tr data-key='${esc(t.hash)}'><td class='what'>${esc(t.name)}<div class='meta'>${held_by(c, t)}${caution(s, c, t, now)}</div></td><td data-th='Size'>${gb(t.size)}</td><td class='far' data-th='Progress'>${bar(c, t)}<small>$far</small></td><td class='state' data-th='Status'>${state_icon(t.state)}</td><td data-th='Ratio'>${ratio(ratio_pct(t))}</td><td data-th='Uploaded'>${gb(t.uploaded)}</td><td data-th='Time left'>$rest</td><td class='does'><div><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><button class='quiet small$cls' title='$tip' aria-label='$word ${esc(t.name)}'>${icon("keep")}</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove' title='Remove' aria-label='Remove ${esc(t.name)}'>${icon("remove")}</a></div></td></tr>"
 }
 
 priv fn torrent_table(s: State, c: Option<Config>, some: Vec<Held>, now: u64) -> str {

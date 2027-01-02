@@ -136,3 +136,10 @@ test "no plan limit means no brake" {
     assert transfusarr.brake(transfusarr.Limits {}, 9000 * transfusarr.GB, false) is .None
     assert transfusarr.part(0, 100) == "0.00" && transfusarr.part(5000, 10_000) == "0.49" && transfusarr.part(7, 7) == "1"
 }
+
+test "a state is a sign, with its words in the tooltip" {
+    let idle = transfusarr.state_icon("stalledUP")
+    assert idle.contains("title='Seeding, nobody downloading'") && idle.contains("sign idle") && idle.contains("#up'")
+    assert transfusarr.state_icon("uploading").contains("sign sends")
+    assert transfusarr.state_icon("<odd>") == "&lt;odd&gt;"
+}

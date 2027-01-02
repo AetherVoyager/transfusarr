@@ -10,6 +10,11 @@
 <symbol id="remove" viewBox="0 0 20 20"><path d="M4 5.500h12M8 5.500V3.500h4v2M5.5 5.500l.7 11h7.600l.7-11M8.5 8.500v5M11.5 8.500v5"/></symbol>
 <symbol id="out" viewBox="0 0 20 20"><path d="M8 3.500H4v13h4M8.5 10H17m0 0-3-3m3 3-3 3"/></symbol>
 <symbol id="up" viewBox="0 0 20 20"><path d="M10 16.500v-13m0 0L5 8.500m5-5 5 5"/></symbol>
+<symbol id="down" viewBox="0 0 20 20"><path d="M10 3.500v13m0 0 5-5m-5 5-5-5"/></symbol>
+<symbol id="clock" viewBox="0 0 20 20"><path d="M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm0 3.500V10l2.5 2"/></symbol>
+<symbol id="pause" viewBox="0 0 20 20"><path d="M7 4.500v11M13 4.500v11"/></symbol>
+<symbol id="check" viewBox="0 0 20 20"><path d="M16.500 10A6.500 6.500 0 1 1 14 4.900M14.500 2v3.300h-3.300"/></symbol>
+<symbol id="find" viewBox="0 0 20 20"><path d="M8.800 3.500a5.300 5.300 0 1 0 0 10.600 5.300 5.300 0 0 0 0-10.600ZM12.700 12.700l4 4"/></symbol>
 <symbol id="ok" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
 <symbol id="alert" viewBox="0 0 20 20"><path d="M10 3 2.5 16.500h15L10 3Zm0 5v4m0 2.200v.1"/></symbol>
 </defs></svg>
