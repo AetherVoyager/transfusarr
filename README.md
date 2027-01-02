@@ -98,9 +98,9 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 
 | Rule | It goes when |
 |---|---|
-| The days are done (default) | it was seeded for the required days plus the extra hours |
-| The days or the ratio are done | either is reached. Many sites still warn you if the days are missing |
-| The days and the ratio are done | both are reached |
+| The days are met (default) | it was seeded for the required days plus the extra hours |
+| The days or the ratio is met | either is reached. Many sites still warn you if the days are missing |
+| Both are met | both are reached |
 
 A finished torrent also waits until the tracker counts at least one more seeder besides you, so Transfusarr never lets one die. The count comes from the downloader, which refreshes it with each announce to the tracker. If it is not known, the torrent stays.
 

@@ -57,9 +57,9 @@ pub fn has_word(name: str, word: str) -> bool {
 pub fn has_room(u: Option<Usage>, l: Limits, pending: u64, size: u64, now: u64) -> Verdict {
     let .Some(x) = u else { return .No { why: "no disk numbers yet" } }
     if x.quota == 0 { return .No { why: "no free space reported" } }
-    if now < x.at || now - x.at > l.stale_min * 60 { return .No { why: "disk numbers are stale" } }
-    if l.max_upload_30d_gb > 0 && x.upload >= l.max_upload_30d_gb * GB { return .No { why: "30-day upload budget is used" } }
-    if x.used + pending + size + l.min_free_gb * GB > x.quota { return .No { why: "not enough disk" } }
+    if now < x.at || now - x.at > l.stale_min * 60 { return .No { why: "disk numbers are too old" } }
+    if l.max_upload_30d_gb > 0 && x.upload >= l.max_upload_30d_gb * GB { return .No { why: "30-day upload limit is near" } }
+    if x.used + pending + size + l.min_free_gb * GB > x.quota { return .No { why: "not enough disk space" } }
     .Yes { why: "fits" }
 }
 
