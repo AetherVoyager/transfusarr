@@ -104,7 +104,7 @@ pub fn may_remove(t: Tracker, h: Held) -> Verdict {
     let pct = ratio_pct(h)
     let by_ratio = pct >= t.ratio_pct
     let by_days = h.seeded_s >= t.days * 86_400 + t.extra_h * 3600
-    let facts = "ratio $pct%, seeded ${h.seeded_s / 3600}h"
+    let facts = "ratio ${ratio(pct)}, seeded ${span_words(h.seeded_s)}"
     let ok = match t.rule {
         "days" => by_days,
         "either" => by_ratio || by_days,

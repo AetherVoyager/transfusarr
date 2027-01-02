@@ -6,8 +6,10 @@ pub fn esc(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 }
 
+/// "512 MB", "6.6 GB", "709 GB": tenths only where they matter.
 pub fn gb(n: u64) -> str {
     if n < GB { return "${n / 1_048_576} MB" }
+    if n >= 100 * GB { return "${(n + GB / 2) / GB} GB" }
     let tenths = n / (GB / 10)
     "${tenths / 10}.${tenths % 10} GB"
 }
@@ -184,11 +186,11 @@ pub fn state_words(state: str) -> str {
 pub fn state_icon(state: str) -> str {
     let (name, look, words) = match state {
         "uploading" | "forcedUP" => ("up", "sends", "Seeding, uploading now"),
-        "stalledUP" => ("up", "idle", "Seeding, nobody downloading"),
+        "stalledUP" => ("up", "", "Seeding, nobody downloading"),
         "queuedUP" | "queuedDL" => ("clock", "", "Queued"),
         "downloading" | "forcedDL" => ("down", "gets", "Downloading"),
-        "stalledDL" => ("down", "idle warn", "Downloading, waiting for peers"),
-        "metaDL" | "forcedMetaDL" => ("find", "idle", "Fetching details"),
+        "stalledDL" => ("down", "warn", "Downloading, waiting for peers"),
+        "metaDL" | "forcedMetaDL" => ("find", "", "Fetching details"),
         "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => ("pause", "", "Paused"),
         "checkingUP" | "checkingDL" | "checkingResumeData" => ("check", "turns", "Checking files"),
         "missingFiles" => ("alert", "bad", "Files are missing"),
@@ -281,7 +283,7 @@ priv fn remove_page(l: Live, c: Config, hash: str, v: View) -> str {
             }
         }
         if h.left == 0 && !others_seed(h) { warn.push("<p class='bad'>No other seeder is known. Without you the torrent may die.</p>") }
-        return "<div class='panel'><h2>${esc(h.name)}</h2><p>${gb(h.size)}, ratio ${ratio(ratio_pct(h))}, seeded ${h.seeded_s / 86_400} d ${h.seeded_s % 86_400 / 3600} h</p>$warn<p>The torrent and its files are deleted from the disk. This cannot be undone.</p><div class='row' style='margin-top:1.3rem'><form method='post' action='/torrent/remove'><input type='hidden' name='hash' value='${esc(h.hash)}'><input type='hidden' name='view' value='${esc(view_query(v))}'><button>${icon("remove")}Delete torrent and files</button></form><a href='${esc(view_url(v))}'>Cancel</a></div></div>"
+        return "<div class='panel'><h2>${esc(h.name)}</h2><p>${gb(h.size)}, ratio ${ratio(ratio_pct(h))}, seeded ${span_words(h.seeded_s)}</p>$warn<p>The torrent and its files are deleted from the disk. This cannot be undone.</p><div class='row' style='margin-top:1.3rem'><form method='post' action='/torrent/remove'><input type='hidden' name='hash' value='${esc(h.hash)}'><input type='hidden' name='view' value='${esc(view_query(v))}'><button class='danger'>${icon("remove")}Delete torrent and files</button></form><a href='${esc(view_url(v))}'>Cancel</a></div></div>"
     }
     "<p>That torrent is no longer there. <a href='/torrents'>Back to the torrents</a></p>"
 }
@@ -442,7 +444,7 @@ pub fn dashboard(l: Live, c: Option<Config>, now: u64) -> str {
     let up = l.uploaded ?? 0
     let braked = ""
     for p in l.plans { if p.slowed { if !braked.is_empty() { braked.push(", ") }; braked.push(plan_title(p.name)) } }
-    let of = if cap == 0 { "uploaded in the last 30 days" } else { "of $cap GB uploaded in the last 30 days" }
+    let of = if cap == 0 { "uploaded in the last 30 days" } else { "of ${gb(cap * GB)} uploaded in the last 30 days" }
     let slowed = if braked.is_empty() { "" } else if l.plans.len() == 1 { "<p class='warn'>Uploads are slowed to stay within your limit.</p>" } else { "<p class='warn'>Uploads are slowed to stay within the limit: ${esc(braked)}.</p>" }
     let fill = if cap == 0 { part(up, 1024 * GB) } else { part(up, cap * GB) }
     let live = if sending(c, l.held).is_empty() { "" } else { " live" }
@@ -641,7 +643,7 @@ priv fn tracker_item(c: Config, t: Tracker, l: Live, now: u64) -> str {
     }
     h.push(check("Use this tracker", "enabled", t.enabled, "Needs a key and the required days"))
     h.push("</div><div class='row'><button>Save tracker</button><button class='quiet' formaction='/settings/test-tracker/$n'>Test, then save</button><a href='/filters/$n'>Edit filter</a><a href='/settings?tab=announce'>Announces</a></div></form>")
-    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter, IRC and Matrix settings are deleted here. Its torrents stay in the downloader, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details></details>")
+    h.push("<details class='gone' id='gone-$n'><summary>Remove this tracker</summary><p>Its key, filter, IRC and Matrix settings are deleted here. Its torrents stay in the downloader, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/tracker/$n/remove'><button class='danger'>${icon("remove")}Remove $n</button></form></details></details>")
     h
 }
 
@@ -678,7 +680,7 @@ priv fn client_item(c: Config, q: Client, l: Live, now: u64) -> str {
     let used = ""
     if c.clients.len() > 1 { for t in c.trackers { if !t.spread && client_of(c, t) is .Some(x) && x.name == q.name { if !used.is_empty() { used.push(", ") }; used.push(t.name) } } }
     if used.is_empty() {
-        h.push("<details class='gone' id='gone-c-$n'><summary>Remove this downloader</summary><p>Its address and password are deleted here. Its torrents stay in it, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/client/$n/remove'><button class='quiet'>${icon("remove")}Remove $n</button></form></details>")
+        h.push("<details class='gone' id='gone-c-$n'><summary>Remove this downloader</summary><p>Its address and password are deleted here. Its torrents stay in it, but Transfusarr no longer removes them when they are done.</p><form method='post' action='/settings/client/$n/remove'><button class='danger'>${icon("remove")}Remove $n</button></form></details>")
     } else { h.push("<p class='dim'>Gets the torrents of ${esc(used)}.</p>") }
     h.push("</details>")
     h

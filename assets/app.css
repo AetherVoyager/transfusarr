@@ -6,7 +6,8 @@
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;background:radial-gradient(60rem 30rem at -10% -12rem,#2a0810 0,transparent 70%) no-repeat var(--ground);color:var(--text);font:15px/1.6 var(--mono)}
 .wrap{width:100%;max-width:76rem;margin:0 auto;padding:0 clamp(1rem,4vw,3rem)}
-a{color:var(--red-text);text-underline-offset:.2em}
+/* Red is for the brand, the drop, the main button and what is chosen. --red-text is only for what went wrong. */
+a{color:var(--text);text-decoration-color:var(--red);text-underline-offset:.2em}a:hover{text-decoration-thickness:2px}
 :focus-visible{outline:2px solid var(--text);outline-offset:3px}
 svg.i{width:1.15em;height:1.15em;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}
 h1{font:400 clamp(2rem,5vw,2.9rem)/1.1 Anton,Impact,sans-serif;letter-spacing:.01em;margin:2.2rem 0 1.4rem}
@@ -42,15 +43,15 @@ footer p{margin:0}
 .glass{fill:#1a0b0e;stroke:var(--red);stroke-width:3}
 .level{transform:translateY(calc((1 - var(--fill,0))*232px));transition:transform 1.4s var(--out)}
 .wave{fill:var(--red)}.wave.back{fill:#8d1428}
-.vessel .wave{animation:slosh 5s linear infinite}
-.vessel .wave.back{animation-duration:7s;animation-direction:reverse}
+.vessel.live .wave{animation:slosh 5s linear infinite}
+.vessel.live .wave.back{animation-duration:7s;animation-direction:reverse}
 /* blood drips and sloshes where something is being uploaded */
 .bead{fill:var(--red);opacity:0;transform-origin:100px 0}
 .ring{fill:none;stroke:#ff8a98;stroke-width:2;opacity:0;transform-origin:100px 22px}
 .vessel.live .bead{animation:bead 4.5s infinite}
 .vessel.live .ring{animation:ring 4.5s infinite}
 .vial .wave,.vial .ring,.vial .bead{display:none}.vial .wave:not(.back){display:block}
-.live .vial .wave,.rack li:hover .wave{animation:slosh 4s linear infinite}
+.live .vial .wave{animation:slosh 4s linear infinite}
 html:not(.settled) .level{animation:pour 1.6s var(--out) backwards}
 html:not(.settled) .rack li{animation:rise .5s calc(var(--i,0)*45ms) var(--out) backwards}
 html:not(.settled) .rack .level{animation-delay:calc(.25s + var(--i,0)*45ms)}
@@ -76,7 +77,7 @@ html:not(.settled) .vein i{animation:grow 1s .25s var(--out) backwards}
 .racks h2 small{color:var(--dim);font:400 .87rem/1.4 var(--mono);margin-left:.5rem}
 .rack{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(12.4rem,100%),1fr));gap:1.5rem 1.75rem;margin:0;padding:0;list-style:none}
 .rack li{min-width:0;max-width:26rem;border-top:1px solid var(--line);padding-top:.8rem;font-variant-numeric:tabular-nums}
-.rack a{font:500 1.05rem/1.3 var(--cond);color:var(--text);text-decoration-color:var(--line);overflow-wrap:anywhere}.rack a:hover{color:var(--red-text)}
+.rack a{font:500 1.05rem/1.3 var(--cond);color:var(--text);text-decoration-color:var(--line);overflow-wrap:anywhere}.rack a:hover{text-decoration-color:var(--red)}
 .rack p{margin:.15rem 0 0;font-size:.87rem}.rack p.dim{font-family:var(--cond)}.rack .vein{margin:.6rem 0 .4rem}
 .vial{display:flex;gap:.8rem;align-items:center}.vial>span{flex:none;width:2.1rem}.vial>div{min-width:0}
 .vial .glass{stroke-width:9}
@@ -95,14 +96,14 @@ h3{font:500 1rem/1.4 var(--cond);color:var(--dim);margin:1.6rem 0 .6rem}
 .rows .meta{display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;color:var(--dim);font-size:.9rem;font-variant-numeric:tabular-nums}
 .rows .side{display:flex;gap:.5rem;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 .vein{grid-column:1/-1;height:3px;background:var(--line);overflow:hidden}
-.vein i{display:block;height:100%;background:var(--red);transform:scaleX(var(--part,0));transform-origin:left;transition:transform 1s var(--out)}
+.vein i{display:block;height:100%;background:var(--dim);transform:scaleX(var(--part,0));transform-origin:left;transition:transform 1s var(--out)}
 .vein.done i{background:var(--ok)}
 
 /* ink stamps */
 .stamp{position:relative;display:inline-block;padding:.02rem .55rem;color:var(--dim);isolation:isolate}
 .stamp::before{content:"";position:absolute;inset:0;z-index:-1;background:#262322;filter:url(#ink)}
-.stamp.grabbed,.stamp.listening{color:#fff}.stamp.grabbed::before,.stamp.listening::before{background:#b9152d}
-.stamp.failed{color:var(--red-text)}.stamp.waiting,.stamp.matched,.stamp.due{color:var(--warn)}.stamp.removed{color:var(--ok)}
+.stamp.grabbed,.stamp.listening{color:var(--ok)}.stamp.grabbed::before,.stamp.listening::before{background:#16301d}
+.stamp.failed{color:#fff}.stamp.failed::before{background:#b9152d}.stamp.waiting,.stamp.matched,.stamp.due{color:var(--warn)}.stamp.removed{color:var(--text)}
 .new{animation:arrive .5s var(--out)}
 .new .stamp{animation:press .42s .12s var(--out) backwards}
 @keyframes arrive{from{background:var(--clot)}}
@@ -115,7 +116,7 @@ form{margin:0}
 label{display:block}
 label small{display:block;color:var(--dim);font-size:.85rem;line-height:1.45;margin-top:.35rem}
 input:not([type=checkbox]),select{width:100%;margin-top:.35rem;padding:.6rem .7rem;border:1px solid #6b6663;border-radius:2px;background:var(--ground);color:var(--text);font:inherit}
-input:not([type=checkbox]):focus,select:focus{outline:2px solid var(--red);outline-offset:0;border-color:var(--red)}
+input:not([type=checkbox]):focus,select:focus{outline:2px solid var(--text);outline-offset:0;border-color:var(--text)}
 .check{display:flex;gap:.8rem;align-items:flex-start;cursor:pointer}
 .check input{appearance:none;flex:none;width:2.6rem;height:1.4rem;margin:.1rem 0 0;border-radius:1rem;background:#45403e;position:relative;cursor:pointer;transition:background .2s}
 .check input::after{content:"";position:absolute;top:.2rem;left:.2rem;width:1rem;height:1rem;border-radius:50% 0 50% 50%;transform:rotate(-45deg);background:var(--text);transition:left .25s var(--out)}
@@ -123,16 +124,16 @@ input:not([type=checkbox]):focus,select:focus{outline:2px solid var(--red);outli
 button,.btn{display:inline-flex;align-items:center;gap:.5rem;padding:.6rem 1.15rem;border:0;border-radius:2px;background:#c81a34;color:#fff;font:inherit;text-decoration:none;cursor:pointer;transition:background .15s,transform .1s}
 button:hover,.btn:hover{background:#a91329}button:active,.btn:active{transform:scale(.97)}
 button.quiet,.btn.quiet{background:#262322;color:var(--text)}button.quiet:hover,.btn.quiet:hover{background:#3a3533}
+button.danger{background:#2a0a11;color:#ffd9de;box-shadow:inset 0 0 0 1px var(--red-text)}button.danger:hover{background:#471320}
 button.small,.btn.small{padding:.35rem .7rem;font-size:.88rem}
 button.on{background:#3a3533;color:var(--ok)}
 @supports selector(:has(a)){.add .custom{display:none}.add:has(option:is([value=other],[value=torznab]):checked) .custom{display:grid;animation:arrive .4s var(--out)}}
-summary{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:baseline;cursor:pointer}summary h2{margin:0}summary::before{content:"+";color:var(--red-text);width:1ch}[open]>summary::before{content:"-"}
+summary{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:baseline;cursor:pointer}summary h2{margin:0}summary::before{content:"+";color:var(--dim);width:1ch}[open]>summary::before{content:"-"}
 summary::-webkit-details-marker{display:none}summary{list-style:none}
 .item{border-bottom:1px solid var(--line);padding:1rem 0}.item:first-child{border-top:1px solid var(--line)}
 .item>summary .name{font:500 1.15rem/1.3 var(--cond);overflow-wrap:anywhere}
 .item>summary .meta{flex-basis:100%;padding-left:2.2rem;display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;color:var(--dim);font-size:.9rem;overflow-wrap:anywhere}
-.item .stamp.listening{color:var(--ok)}.item .stamp.listening::before{background:#16301d}
-.item>summary:hover .name{color:var(--red-text)}
+.item>summary:hover .name{text-decoration:underline var(--red);text-underline-offset:.2em}
 .item[open]{background:var(--raise);padding:1rem clamp(1rem,3vw,1.7rem) 1.5rem}
 .item>p{margin-top:1rem}.gone{margin-top:1.6rem;color:var(--dim)}.gone p{margin:.8rem 0}
 .row{display:flex;flex-wrap:wrap;gap:.8rem 1.2rem;align-items:center}
@@ -147,13 +148,12 @@ th{font-weight:400;color:var(--dim);text-align:left}th,td{padding:.7rem 1.5rem .
 .torrents .what{white-space:normal;overflow-wrap:anywhere;min-width:15rem;width:40%}
 .torrents .meta{display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;color:var(--dim);font-size:.85rem}
 .torrents .far{min-width:10.5rem}.torrents .far .vein{margin:.65rem 0 .35rem}.torrents small{color:var(--dim);font-size:.85rem}
-/* a torrent's state: the arrow runs while data does, and breathes while it waits */
+/* a torrent's state: the arrow runs while data does, and rests while it waits */
 .sign{display:inline-flex;overflow:hidden;font-size:1.15rem;color:var(--dim);vertical-align:middle}.sign svg.i{vertical-align:0}
-.sign.sends{color:var(--red-text)}.sign.gets{color:var(--text)}.sign.warn{color:var(--warn)}.sign.bad{color:var(--red-text)}
+.sign.sends{color:var(--text)}.sign.gets{color:var(--text)}.sign.warn{color:var(--warn)}.sign.bad{color:var(--red-text)}
 .sign.sends svg{animation:run 2s linear infinite}.sign.gets svg{animation:run 2s linear infinite reverse}
-.sign.idle svg{animation:breathe 3s ease-in-out infinite}.sign.turns svg{animation:turn 1.8s linear infinite}
+.sign.turns svg{animation:turn 1.8s linear infinite}
 @keyframes run{0%,35%{transform:none}50%{transform:translateY(-100%)}50.01%{transform:translateY(100%)}65%,100%{transform:none}}
-@keyframes breathe{50%{opacity:.55}}
 @keyframes turn{to{transform:rotate(1turn)}}
 .torrents .does div{display:flex;gap:.4rem;justify-content:flex-end}.torrents .does .small{padding:.45rem .55rem}
 /* the Torrents page: filters, list and details, as in a torrent client */
@@ -188,7 +188,7 @@ td.c-name div{display:flex;gap:.5rem;align-items:center}
 .c-name a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);text-decoration:none}.c-name a::after{content:"";position:absolute;inset:0}
 th.c-name a{overflow:visible}th.c-name a::after{position:static}
 .gauge{position:relative;height:1.35rem;background:#262322}
-.gauge i{background:#a91329}.gauge.seeds i{background:var(--clot)}.gauge.done i{background:#23492d}.gauge.ill i{background:#6b4a10}
+.gauge i{background:#6b6663}.gauge.seeds i{background:#45403e}.gauge.done i{background:#23492d}.gauge.ill i{background:#6b4a10}
 .gauge span{position:absolute;inset:0;padding:0 .5rem;line-height:1.35rem;color:#fff;font-size:.8rem;white-space:nowrap}
 .about{margin:0;padding:.9rem 1rem;border-top:1px solid var(--red);background:var(--raise);overflow-y:auto;flex:none;max-height:45%}
 .about .top{display:flex;flex-wrap:wrap;gap:.6rem 1.5rem;justify-content:space-between;align-items:flex-start}
@@ -221,7 +221,7 @@ pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:an
 @media(max-width:44rem){
   header .wrap{gap:.4rem;justify-content:space-between}
   nav{order:1;flex-basis:100%;justify-content:space-between;gap:.2rem}
-  nav a{flex-direction:column;gap:.2rem;font-size:.62rem;min-height:3rem;justify-content:center}
+  nav a{flex-direction:column;gap:.2rem;font:500 .75rem/1.6 var(--cond);min-height:3rem;justify-content:center}
   .pulse{grid-template-columns:5.5rem 1fr;gap:1.3rem;align-items:start;margin:1.6rem 0 2.2rem}
   .pulse .facts{grid-column:1/-1}
   .torrents thead{display:none}.torrents,.torrents tbody{display:block}
