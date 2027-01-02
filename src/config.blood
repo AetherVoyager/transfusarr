@@ -157,7 +157,7 @@ pub struct Rel {
     /// grabbed, matched, skipped, waiting, failed or removed
     pub status: str
     pub why: str = ""
-    /// announce, list, rule or you
+    /// announce, list, wait, rule or you
     pub via: str = ""
     /// The release's number on the tracker.
     pub id: str = ""
@@ -193,6 +193,23 @@ pub struct Watch {
     pub hash: str
     pub left: u64
     pub since: u64
+    /// When it last completed a stretch of 100 MB, and what was left then. 0: from before this was noted.
+    pub from: u64 = 0
+    pub had: u64 = 0
+    /// It waits in its client's own queue.
+    pub queued: bool = false
+}
+
+/// A release nothing had room for. It is kept here because it can leave the tracker's list before there is room.
+@derive(std.Json)
+pub struct Wait {
+    pub at: u64
+    pub tracker: str
+    pub id: str
+    pub name: str
+    pub size: u64
+    /// Not to be asked for before this time.
+    pub again: u64 = 0
 }
 
 /// A client's all-time upload when last seen. `of` is its name and address.
@@ -249,6 +266,7 @@ pub struct State {
     pub grabs: Vec<Grab> = []
     pub sent: Vec<Sent> = []
     pub tried: Vec<Tried> = []
+    pub wait: Vec<Wait> = []
     pub rels: Vec<Rel> = []
     /// What happened in the last 24 hours. The four below count from the start.
     pub lately: Vec<Tally> = []

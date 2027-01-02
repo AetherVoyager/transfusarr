@@ -146,7 +146,14 @@ th{font-weight:400;color:var(--dim);text-align:left}th,td{padding:.7rem 1.5rem .
 .torrents .what{white-space:normal;overflow-wrap:anywhere;min-width:15rem;width:40%}
 .torrents .meta{display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;color:var(--dim);font-size:.85rem}
 .torrents .far{min-width:10.5rem}.torrents .far .vein{margin:.65rem 0 .35rem}.torrents small{color:var(--dim);font-size:.85rem}
-.torrents .state{white-space:normal;min-width:7.5rem}
+/* a torrent's state: the arrow runs while data does, and breathes while it waits */
+.sign{display:inline-flex;overflow:hidden;font-size:1.15rem;color:var(--dim);vertical-align:middle}.sign svg.i{vertical-align:0}
+.sign.sends{color:var(--red-text)}.sign.gets{color:var(--text)}.sign.warn{color:var(--warn)}.sign.bad{color:var(--red-text)}
+.sign.sends svg{animation:run 2s linear infinite}.sign.gets svg{animation:run 2s linear infinite reverse}
+.sign.idle svg{animation:breathe 3s ease-in-out infinite}.sign.turns svg{animation:turn 1.8s linear infinite}
+@keyframes run{0%,35%{transform:none}50%{transform:translateY(-100%)}50.01%{transform:translateY(100%)}65%,100%{transform:none}}
+@keyframes breathe{50%{opacity:.55}}
+@keyframes turn{to{transform:rotate(1turn)}}
 .torrents .does div{display:flex;gap:.4rem;justify-content:flex-end}.torrents .does .small{padding:.45rem .55rem}
 pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:anywhere;color:#cfcac7}
 

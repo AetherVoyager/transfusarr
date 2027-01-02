@@ -38,7 +38,10 @@ pub fn seen_at(s: State, tracker: str) -> Option<u64> {
     .None
 }
 
+/// This release is settled, so it no longer waits either.
 pub fn mark_seen(mut s: State, at: u64, id: str) {
+    let of = s.seen[at].tracker.clone()
+    s.wait.retain({ w => w.tracker != of || w.id != id })
     s.seen[at].ids.push(id.clone())
     if s.seen[at].ids.len() > 1000 { drop_first(mut s.seen[at].ids) }
 }
@@ -106,6 +109,54 @@ pub fn recount_lately(mut s: State) {
     for r in rels { count_lately(mut s, r.status, r.at) }
 }
 
+/// Adds a line to the Releases page. What happened to a release replaces the line that said it was waiting.
+pub fn add_rel(mut s: State, r: Rel) {
+    if !r.id.is_empty() { s.rels.retain({ x => x.status != "waiting" || x.tracker != r.tracker || x.id != r.id }) }
+    s.rels.push(r.clone())
+    if s.rels.len() > 500 { drop_first(mut s.rels) }
+}
+
+priv fn is_waiting(s: State, tracker: str, id: str) -> bool {
+    for w in s.wait { if w.tracker == tracker && w.id == id { return true } }
+    false
+}
+
+/// Remembers a release nothing has room for. False when it was known already.
+pub fn add_wait(mut s: State, w: Wait) -> bool {
+    if is_waiting(s, w.tracker, w.id) { return false }
+    s.wait.push(w.clone())
+    if s.wait.len() > 1000 { drop_first(mut s.wait) }
+    true
+}
+
+/// Up to 0.4.3 a waiting line stayed after its release was settled, and the release was not remembered.
+pub fn adopt_waits(mut s: State) {
+    let rels = s.rels.clone()
+    let kept: Vec<Rel> = []
+    for k in 0..rels.len() {
+        let r = rels[k].clone()
+        if r.status == "waiting" && !r.id.is_empty() {
+            let settled = false
+            for j in k + 1..rels.len() { if rels[j].tracker == r.tracker && rels[j].id == r.id { settled = true } }
+            if settled { continue }
+            if seen_at(s, r.tracker) is .Some(at) && !s.seen[at].ids.contains(r.id) {
+                let _ = add_wait(mut s, Wait { at: r.at, tracker: r.tracker.clone(), id: r.id.clone(), name: r.name.clone(), size: r.size })
+            }
+        }
+        kept.push(r)
+    }
+    s.rels = kept
+}
+
+/// Nothing waits for a tracker that was removed.
+pub fn forget_waits(mut s: State, trackers: Vec<str>) {
+    if s.wait.is_empty() { return }
+    s.wait.retain({ w => trackers.contains(w.tracker) })
+    for i in 0..s.rels.len() {
+        if s.rels[i].status == "waiting" && !trackers.contains(s.rels[i].tracker) { s.rels[i].status = "skipped"; s.rels[i].why = "its tracker was removed" }
+    }
+}
+
 /// Adds a line to the Releases page, and to the log.
 priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, now: u64) needs { std.sys.Clock, std.sys.Stdio } {
     let extra = if why.is_empty() { "" } else { ": $why" }
@@ -115,8 +166,7 @@ priv fn record(mut s: State, t: str, i: Item, status: str, why: str, via: str, n
     if status == "grabbed" { s.grabbed += 1 }
     if status == "failed" { s.failed += 1 }
     if status == "removed" { s.removed += 1 }
-    s.rels.push(Rel { at: now, tracker: t.clone(), name: i.name.clone(), size: i.size, status: status.clone(), why: why.clone(), via: via.clone(), id: i.id.clone() })
-    if s.rels.len() > 500 { drop_first(mut s.rels) }
+    add_rel(mut s, Rel { at: now, tracker: t.clone(), name: i.name.clone(), size: i.size, status: status.clone(), why: why.clone(), via: via.clone(), id: i.id.clone() })
 }
 
 /// Hands a torrent to the client. True when it was sent but not confirmed in time: the grab counts, and it is not sent twice.
@@ -206,9 +256,9 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
     }
     let (chosen, hold) = choose(c, t, s, n, i.id, i.size, now, false)?
     let .Some(k) = chosen else {
-        // Stays unseen: it is taken later if room appears while still listed.
-        let key = "room ${t.name} ${i.id}"
-        if times_told(s, key) == 0 { record(mut s, t.name, i, "waiting", hold, via, now); tell(mut s, key) }
+        // Stays unseen: it is taken once there is room, also when it has left the list by then.
+        let w = Wait { at: now, tracker: t.name.clone(), id: i.id.clone(), name: i.name.clone(), size: i.size }
+        if add_wait(mut s, w) { record(mut s, t.name, i, "waiting", hold, via, now) }
         return
     }
     let q = client_named(c, n.links[k].name)?
@@ -240,6 +290,50 @@ priv fn consider(c: Config, t: Tracker, mut s: State, at: u64, n: Net, i: Item, 
     if late { fail Oops { why: "${q.name}: $LATE" } }
 }
 
+/// How long a release that left the list may wait.
+priv const WAIT_S: u64 = 86_400
+
+/// Waiting releases that are no longer in the tracker's list, oldest first. The tracker is only asked when there is room.
+priv fn retry(c: Config, t: Tracker, mut s: State, at: u64, n: Net, listed: Vec<Item>)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
+    let waits = s.wait.clone()
+    for w in waits {
+        let now = now_s()
+        if w.tracker != t.name || now < w.again { continue }
+        let there = false
+        for i in listed { if i.id == w.id { there = true } }
+        if there { continue }
+        let over = ""
+        // A feed only knows what it lists, so nobody could say whether it is still freeleech.
+        if t.kind == "torznab" {
+            if listed.is_empty() { continue }
+            over = "it left the feed before there was room"
+        } else if now >= w.at + WAIT_S { over = "no room within 24 hours" } else {
+            let (chosen, _) = choose(c, t, s, n, w.id, w.size, now, false)?
+            if chosen is .None { continue }
+            let r: Result<Item, Oops> = try {
+                let i = release(t, w.id)?
+                if i.id != w.id { fail Oops { why: "tracker returned another release" } }
+                i
+            }
+            match r {
+                .Ok(i) => {
+                    consider(c, t, mut s, at, n, i, "wait")?
+                    continue
+                },
+                .Err(e) => if e.why.ends_with("answered 404") { over = "no longer on the tracker" } else {
+                    // Later, so that one release in trouble does not hold up the rest.
+                    for k in 0..s.wait.len() { if s.wait[k].tracker == w.tracker && s.wait[k].id == w.id { s.wait[k].again = now + 600 } }
+                    note(mut s, "${t.name}: could not ask for ${w.name}: ${e.why}")
+                    return
+                },
+            }
+        }
+        record(mut s, t.name, Item { id: w.id.clone(), name: w.name.clone(), size: w.size, free: false, link: "" }, "skipped", over, "wait", now)
+        mark_seen(mut s, at, w.id)
+    }
+}
+
 priv fn poll(c: Config, t: Tracker, mut s: State, n: Net)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Oops } {
     let items = latest(t)?
@@ -252,6 +346,7 @@ priv fn poll(c: Config, t: Tracker, mut s: State, n: Net)
         save(s)?
         return
     }
+    retry(c, t, mut s, at, n, items)?
     for i in items {
         if s.seen[at].ids.contains(i.id) { continue }
         consider(c, t, mut s, at, n, i, "list")?
@@ -731,6 +826,9 @@ priv fn run_engine(hub: std.sync.Shared<std.sync.Mutex<Live>>, move s: State) ne
             for d in todo { if d is .TestClient { name: _, form: _ } || d is .TestTracker { name: _, form: _ } { show_result(hub, try_out(d, mut refused)) } }
             if !todo.is_empty() { cfg = load_config()? }
             let now = now_s()
+            let names: Vec<str> = []
+            for t in cfg.trackers { names.push(t.name.clone()) }
+            forget_waits(mut s, names)
             if cfg.clients.is_empty() { ready = cfg.grab || cfg.remove; net = Net {}; fail Oops { why: "no downloader is set up (Settings)" } }
             // Announces go first, so the slow seedbox report waits for them.
             problem = gather(cfg, mut net, mut s, mut refused, mut issues, now, !inbox.is_empty())
@@ -893,6 +991,7 @@ pub fn main() -> u8 {
         sweep_signins()
         let s = load_state() catch { e => { say(e.why); return 1 } }
         recount_lately(mut s)
+        adopt_waits(mut s)
         let gate = Gate { account: load_account() catch { e => { say(e.why); return 1 } } }
         if gate.account is .None {
             gate.code = random_hex(6) catch { e => { say(e.why); return 1 } }
