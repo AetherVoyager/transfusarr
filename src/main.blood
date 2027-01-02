@@ -311,10 +311,13 @@ priv fn retry(c: Config, t: Tracker, mut s: State, at: u64, n: Net, listed: Vec<
         } else if now >= w.at + WAIT_S { over = "no room within 24 hours" } else {
             let (chosen, _) = choose(c, t, s, n, w.id, w.size, now, false)?
             if chosen is .None { continue }
-            let r: Result<Item, Oops> = try release(t, w.id)
+            let r: Result<Item, Oops> = try {
+                let i = release(t, w.id)?
+                if i.id != w.id { fail Oops { why: "tracker returned another release" } }
+                i
+            }
             match r {
                 .Ok(i) => {
-                    if i.id != w.id { fail Oops { why: "tracker returned another release" } }
                     consider(c, t, mut s, at, n, i, "wait")?
                     continue
                 },
