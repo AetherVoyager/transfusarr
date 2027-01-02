@@ -1,10 +1,10 @@
 FROM ubuntu:24.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git lld
-ADD https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh /tmp/install.sh
+ADD https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh /tmp/install.sh
 RUN useradd -m b && install -d -o b /src && chmod 644 /tmp/install.sh
 USER b
 ENV PATH=/home/b/.blood/bin:/usr/bin:/bin
-RUN sh /tmp/install.sh --version 0.0.28
+RUN sh /tmp/install.sh --version 0.0.30
 WORKDIR /src
 COPY --chown=b . .
 RUN blood test && blood build --release
