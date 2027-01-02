@@ -254,3 +254,10 @@ test "waiting lines of an older version are tidied or taken up" {
     transfusarr.adopt_waits(mut s)
     assert s.rels.len() == 2 && s.wait.len() == 1
 }
+
+test "the about page names the version and when it was started" {
+    let h = transfusarr.about(transfusarr.Live { started: 1000 }, 1000 + 7200)
+    assert h.contains("Transfusarr ${transfusarr.VERSION}") && h.contains("/releases/tag/v${transfusarr.VERSION}'")
+    assert h.contains("<dd>2 h ago</dd>")
+    assert !transfusarr.about(transfusarr.Live {}, 1000).contains("Started")
+}

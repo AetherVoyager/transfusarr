@@ -41,7 +41,7 @@ pub fn split_words(s: str) -> Vec<str> {
 priv const ASSETS: str = "/usr/local/share/transfusarr/"
 pub const VERSION: str = "0.4.3"
 /// Goes up when the styles or icons change between versions, because browsers keep them for a week.
-priv const LOOK: str = "4"
+priv const LOOK: str = "5"
 
 /// The rough edge of the red ink, as on blood-lang.org.
 priv const INK: str = "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><filter id='ink' x='-10%' y='-40%' width='120%' height='180%'><feTurbulence type='fractalNoise' baseFrequency='.05 .09' numOctaves='2' seed='7'/><feDisplacementMap in='SourceGraphic' scale='3.2'/></filter></svg>"
@@ -694,9 +694,31 @@ priv fn add_client(first: bool) -> str {
     h
 }
 
+priv const REPO: str = "https://github.com/AetherVoyager/transfusarr"
+
+priv fn out_link(url: str, text: str) -> str { "<a href='$url' target='_blank' rel='noopener noreferrer'>$text</a>" }
+
+/// What this is, which version runs, where to get help, and whose work is in it.
+pub fn about(l: Live, now: u64) -> str {
+    let h = "<div class='panel'><h2>Transfusarr $VERSION</h2><p>Grabs new releases from your trackers, seeds them for as long as the site asks, then makes room for the next one.</p><p class='dim'>Named after what seeding is: taking some in and giving it back.</p><dl class='facts about'>"
+    if l.started > 0 { h.push("<dt>Started</dt><dd>${ago(l.started, now)}</dd>") }
+    h.push("<dt>This version</dt><dd>${out_link("$REPO/releases/tag/v$VERSION", "What changed")}</dd>")
+    h.push("<dt>Newer versions</dt><dd>${out_link("$REPO/releases", "All releases")}. Transfusarr does not look for updates by itself</dd>")
+    h.push("<dt>Help</dt><dd>${out_link("$REPO#readme", "Read the guide")} or ${out_link("$REPO/issues", "report a problem")}</dd>")
+    h.push("<dt>Source code</dt><dd>${out_link(REPO, "On GitHub")}, under the ${out_link("$REPO/blob/main/LICENSE", "MIT License")}</dd></dl></div>")
+    h.push("<div class='panel'><h2>Credits</h2><dl class='facts about'>")
+    h.push("<dt>${out_link("https://blood-lang.org", "Blood")}</dt><dd>The language, its web server and its HTTPS client, by Anomaly. The look here is a tribute to its website. Transfusarr is not made or endorsed by Anomaly</dd>")
+    h.push("<dt>${out_link("https://github.com/aws/aws-lc", "AWS-LC")}</dt><dd>Amazon's cryptography library, for HTTPS and password hashing</dd>")
+    h.push("<dt>${out_link("https://github.com/Prowlarr/Indexers", "Prowlarr")}</dt><dd>Its public tracker definitions, where addresses and seeding days were looked up</dd>")
+    h.push("<dt>${out_link("https://autobrr.com", "autobrr")}</dt><dd>Its clear layout showed what a tool like this needs</dd>")
+    h.push("<dt>Fonts</dt><dd>Open Mono and Anton, both under the SIL Open Font License</dd></dl>")
+    h.push("<p>${out_link("$REPO/blob/main/THIRD-PARTY.md", "All third-party licenses")}</p></div>")
+    h
+}
+
 priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
     let h = "<div class='tabs'>"
-    for t in [("app", "General"), ("client", "Downloaders"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account")] {
+    for t in [("app", "General"), ("client", "Downloaders"), ("indexers", "Trackers"), ("announce", "Announces"), ("account", "Account"), ("about", "About")] {
         let on = if t.0 == tab || (tab.is_empty() && t.0 == "app") { " class='on' aria-current='page'" } else { "" }
         h.push("<a href='/settings?tab=${t.0}'$on>${t.1}</a>")
     }
@@ -730,6 +752,7 @@ priv fn settings(c: Config, l: Live, tab: str, now: u64) -> str {
             h.push(input("New password again", "again", "password", "", ""))
             h.push("</div><button>Change password</button></form>")
         },
+        "about" => h.push(about(l, now)),
         _ => {
             h.push("<form method='post' action='/settings/app'><div class='panel'><h2>Switches</h2><div class='fields'>")
             h.push(check("Grab releases", "grab", c.grab, "Off: only notes what it would grab"))
