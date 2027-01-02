@@ -172,3 +172,10 @@ test "a watch from an older version is carried on" {
     w = transfusarr.watch(w, [held("a", 0, 5)], 2000)
     assert w[0].since == 1000 && transfusarr.is_slow(w, "a", 4600) && !transfusarr.is_slow(w, "a", 4599)
 }
+
+test "a state is a sign, with its words in the tooltip" {
+    let idle = transfusarr.state_icon("stalledUP")
+    assert idle.contains("title='Seeding, nobody downloading'") && idle.contains("sign idle") && idle.contains("#up'")
+    assert transfusarr.state_icon("uploading").contains("sign sends")
+    assert transfusarr.state_icon("<odd>") == "&lt;odd&gt;"
+}
