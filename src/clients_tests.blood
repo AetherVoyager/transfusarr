@@ -63,20 +63,22 @@ test "requests only ever name real hashes" {
 }
 
 test "Transmission: only ours, and unknown numbers mean unfinished" {
-    let v = transfusarr.tr_answer("{\"result\":\"success\",\"arguments\":{\"torrents\":[{\"hashString\":\"${hash("a")}\",\"labels\":[\"x\",\"transfusarr-demo\"],\"name\":\"A\",\"status\":6,\"error\":0,\"sizeWhenDone\":1000,\"leftUntilDone\":0,\"uploadedEver\":2500,\"secondsSeeding\":60,\"uploadLimit\":5,\"uploadLimited\":true,\"trackerStats\":[{\"seederCount\":-1},{\"seederCount\":7}]},{\"hashString\":\"${hash("b")}\",\"labels\":[\"movies\"]},{\"hashString\":\"${hash("c")}\",\"labels\":[\"transfusarr-demo\"],\"status\":0}]}}")?
+    let v = transfusarr.tr_answer("{\"result\":\"success\",\"arguments\":{\"torrents\":[{\"hashString\":\"${hash("a")}\",\"labels\":[\"x\",\"transfusarr-demo\"],\"name\":\"A\",\"status\":6,\"error\":0,\"sizeWhenDone\":1000,\"leftUntilDone\":0,\"uploadedEver\":2500,\"secondsSeeding\":60,\"uploadLimit\":5,\"uploadLimited\":true,\"rateUpload\":300,\"trackerStats\":[{\"seederCount\":-1},{\"seederCount\":7}]},{\"hashString\":\"${hash("b")}\",\"labels\":[\"movies\"]},{\"hashString\":\"${hash("c")}\",\"labels\":[\"transfusarr-demo\"],\"status\":0}]}}")?
     let h = transfusarr.tr_parse(v)
     assert h.len() == 2
     assert h[0].category == "demo" && transfusarr.is_ours(h[0]) && h[0].state == "uploading" && h[0].left == 0 && h[0].seeders == 7 && h[0].up_limit == 5000 && h[0].seeded_s == 60
+    assert h[0].up_speed == 300 && h[0].down_speed == 0
     assert h[1].left == 1 && h[1].size == 0 && h[1].state == "stoppedDL"
     let bad: Result<std.json.Value, transfusarr.Oops> = try transfusarr.tr_answer("{\"result\":\"no such method\",\"arguments\":{}}")
     assert bad is .Err(_)
 }
 
 test "Deluge: only ours, and finished only when it says so" {
-    let v = transfusarr.de_answer("{\"id\":1,\"error\":null,\"result\":{\"${hash("a")}\":{\"name\":\"A\",\"label\":\"transfusarr-demo\",\"state\":\"Seeding\",\"is_finished\":true,\"total_wanted\":1000,\"total_remaining\":0,\"total_uploaded\":50,\"seeding_time\":9,\"max_upload_speed\":2.0,\"total_seeds\":3},\"${hash("b")}\":{\"name\":\"B\",\"label\":\"transfusarr-demo\",\"state\":\"Seeding\",\"is_finished\":false,\"total_wanted\":1000,\"total_remaining\":0,\"max_upload_speed\":-1.0,\"total_seeds\":-1},\"${hash("c")}\":{\"name\":\"C\",\"label\":\"tv\"}}}")?
+    let v = transfusarr.de_answer("{\"id\":1,\"error\":null,\"result\":{\"${hash("a")}\":{\"name\":\"A\",\"label\":\"transfusarr-demo\",\"state\":\"Seeding\",\"is_finished\":true,\"total_wanted\":1000,\"total_remaining\":0,\"total_uploaded\":50,\"seeding_time\":9,\"max_upload_speed\":2.0,\"total_seeds\":3,\"upload_payload_rate\":300,\"download_payload_rate\":12.5},\"${hash("b")}\":{\"name\":\"B\",\"label\":\"transfusarr-demo\",\"state\":\"Seeding\",\"is_finished\":false,\"total_wanted\":1000,\"total_remaining\":0,\"max_upload_speed\":-1.0,\"total_seeds\":-1},\"${hash("c")}\":{\"name\":\"C\",\"label\":\"tv\"}}}")?
     let h = transfusarr.de_parse(v)
     assert h.len() == 2
     assert h[0].left == 0 && h[0].up_limit == 2048 && h[0].seeders == 3 && h[0].category == "demo" && h[0].state == "uploading"
+    assert h[0].up_speed == 300 && h[0].down_speed == 12
     assert h[1].left == 1 && h[1].up_limit == 0 && h[1].seeders == 0
     let bad: Result<std.json.Value, transfusarr.Oops> = try transfusarr.de_answer("{\"id\":1,\"result\":null,\"error\":{\"message\":\"Not authenticated\",\"code\":1}}")
     assert bad is .Err(_)

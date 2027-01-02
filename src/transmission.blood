@@ -78,6 +78,7 @@ pub fn tr_parse(args: std.json.Value) -> Vec<Held> {
             state: if int_at(t, "error") == 3 { "missingFiles" } else { tr_state(int_at(t, "status"), left) },
             size: count_at(t, "sizeWhenDone"), uploaded: count_at(t, "uploadedEver"), seeded_s: count_at(t, "secondsSeeding"),
             left: left, up_limit: if slowed { count_at(t, "uploadLimit") * 1000 } else { 0 }, seeders: seeders,
+            down_speed: count_at(t, "rateDownload"), up_speed: count_at(t, "rateUpload"),
         })
     }
     out
@@ -90,7 +91,7 @@ pub fn tr_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { O
     for h in tr_parse(all) { mine.push(h.hash.clone()) }
     let ids = hash_list(mine)
     if ids.is_empty() { return [] }
-    tr_parse(tr_call(q, sid, "torrent-get", "{\"ids\":[$ids],\"fields\":[\"hashString\",\"labels\",\"name\",\"status\",\"error\",\"sizeWhenDone\",\"leftUntilDone\",\"uploadedEver\",\"secondsSeeding\",\"uploadLimit\",\"uploadLimited\",\"trackerStats\"]}")?)
+    tr_parse(tr_call(q, sid, "torrent-get", "{\"ids\":[$ids],\"fields\":[\"hashString\",\"labels\",\"name\",\"status\",\"error\",\"sizeWhenDone\",\"leftUntilDone\",\"uploadedEver\",\"secondsSeeding\",\"uploadLimit\",\"uploadLimited\",\"trackerStats\",\"rateDownload\",\"rateUpload\"]}")?)
 }
 
 /// Whose a torrent is: None when Transmission does not have it, "" when it is not ours.

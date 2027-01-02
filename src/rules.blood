@@ -42,6 +42,9 @@ pub struct Held {
     pub up_limit: u64
     /// Seeders the tracker counts, normally with us among them; 0 = not known.
     pub seeders: u64 = 0
+    /// Bytes per second right now.
+    pub down_speed: u64 = 0
+    pub up_speed: u64 = 0
     /// Name of the client that holds it.
     pub client: str = ""
 }

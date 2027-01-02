@@ -14,6 +14,8 @@ pub struct QbitTorrent {
     pub amount_left: i64
     pub up_limit: i64 = 0
     pub num_complete: i64 = 0
+    pub dlspeed: i64 = 0
+    pub upspeed: i64 = 0
 }
 
 /// Negative numbers mean "not known"; `left` then stays above zero, so nothing gets removed.
@@ -33,6 +35,8 @@ pub fn parse_held(text: str) -> Vec<Held> fails { Oops } {
             left: if q.amount_left >= 0 { q.amount_left.to_u64() } else { 1 },
             up_limit: if q.up_limit > 0 { q.up_limit.to_u64() } else { 0 },
             seeders: if q.num_complete > 0 { q.num_complete.to_u64() } else { 0 },
+            down_speed: if q.dlspeed > 0 { q.dlspeed.to_u64() } else { 0 },
+            up_speed: if q.upspeed > 0 { q.upspeed.to_u64() } else { 0 },
         })
     }
     out
