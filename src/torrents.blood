@@ -213,7 +213,7 @@ priv fn side_names(title: str, group: str, v: View, all: Vec<Row>) -> str {
 }
 
 priv fn side(v: View, all: Vec<Row>, many: bool) -> str {
-    let h = "<nav class='side' aria-label='Filters' data-scroll='side'><h2>State</h2><ul>"
+    let h = "<nav class='sift' aria-label='Filters' data-scroll='side'><h2>State</h2><ul>"
     for s in stages() {
         let n: u64 = 0
         for r in all { if passes(v, r, "show") && in_stage(r, s.0) { n += 1 } }

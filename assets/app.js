@@ -59,8 +59,8 @@ const moves = (() => {
     requestAnimationFrame(tick);
   }
   const counts = () => [...main.querySelectorAll("[data-count]")];
-  // Waves and drips keep time with the page, so that new content goes on where the old was.
-  const inTime = () => { for (const a of main.getAnimations({ subtree: true })) if (["slosh", "bead", "ring"].includes(a.animationName)) a.startTime = 0; };
+  // Waves, drips and signs keep time with the page, so that new content goes on where the old was.
+  const inTime = () => { for (const a of main.getAnimations({ subtree: true })) if (["slosh", "bead", "ring", "run", "breathe", "turn"].includes(a.animationName)) a.startTime = 0; };
   let shown = counts().map((e) => e.textContent);
   for (const e of counts()) count(e);
   inTime();
@@ -125,7 +125,7 @@ const moves = (() => {
       for (const k of a.dataset.set.split(" ")) if (its.has(k)) to.searchParams.set(k, its.get(k)); else to.searchParams.delete(k);
       if (pick) history.replaceState(null, "", to); else history.pushState(null, "", to);
       // Shown at once, before the answer is here.
-      const mark = a.closest("tbody tr") ?? (a.matches(".side a") ? a : null);
+      const mark = a.closest("tbody tr") ?? (a.matches(".sift a") ? a : null);
       if (mark) { for (const x of mark.closest("tbody, ul").querySelectorAll(".on")) x.classList.remove("on"); mark.classList.toggle("on", !pick || its.has("pick")); }
       load(pick ? "pick" : "turn");
     });
