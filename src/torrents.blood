@@ -173,8 +173,8 @@ priv fn bar_words(r: Row) -> str {
 
 /// What it still has to do, in a few words.
 priv fn time_left(c: Option<Config>, r: Row) -> str {
-    if r.stage == "downloading" { return "<span class='dim'>not yet</span>" }
-    if r.stage == "done" { return "<span class='ok'>may go</span>" }
+    if r.stage == "downloading" { return "" }
+    if r.stage == "done" { return "<span class='ok'>done</span>" }
     let .Some(left) = days_left(c, r.h) else { return "<span class='warn'>days not set</span>" }
     let .Some(t) = tracker_of(c, r.h) else { return "" }
     let goal = (t.rule == "both" || t.rule == "either") && ratio_pct(r.h) < t.ratio_pct
@@ -264,9 +264,9 @@ priv fn details(v: View, s: State, c: Option<Config>, r: Row, now: u64) -> str {
     h.push(fact("Size", if t.left > 0 { "${gb(t.size)}, ${gb(t.left)} to go" } else { gb(t.size) }))
     h.push(fact("Speed", if t.down_speed + t.up_speed == 0 { "" } else { "${if t.down_speed > 0 { "${speed(t.down_speed)} down" } else { "" }}${if t.down_speed > 0 && t.up_speed > 0 { ", " } else { "" }}${if t.up_speed > 0 { "${speed(t.up_speed)} up" } else { "" }}" }))
     h.push(fact("Uploaded", "${gb(t.uploaded)}, ratio ${ratio(ratio_pct(t))}"))
-    if t.left == 0 { h.push(fact("Seeding", duty(c, t))) }
+    if t.left == 0 { h.push(fact("Seeded", duty(c, t).replace("seeded ", ""))) }
     if tracker_of(c, t) is .Some(k) { h.push(fact("Rule", rule_words(k))) }
-    h.push(fact("Seeders", if t.seeders == 0 { "not known" } else { "${t.seeders}" }))
+    h.push(fact("Seeders", if t.seeders == 0 { "unknown" } else { "${t.seeders}" }))
     h.push(fact("Upload limit", if t.up_limit == 0 { "" } else { speed(t.up_limit) }))
     h.push(fact("Tracker", esc(t.category)))
     h.push(fact("Downloader", esc(t.client)))
@@ -283,9 +283,9 @@ pub fn torrents(l: Live, c: Option<Config>, v: View, now: u64) -> str {
     let h = "<div class='deck'>${side(v, all, many)}<div class='work'><form class='find' method='get' action='/torrents' role='search'>"
     for p in view_fields(View { q: "", pick: "", ..v.clone() }) { h.push("<input type='hidden' name='${p.0}' value='${esc(p.1)}'>") }
     h.push("<input type='search' id='q' name='q' value='${esc(v.q)}' placeholder='Search by name' aria-label='Search by name' autocomplete='off'></form>")
-    if v.show == "done" { h.push(if auto { "<p class='dim hint'>They have met their rule. Transfusarr removes them as soon as another seeder is known, except the ones you keep.</p>" } else { "<p class='dim hint'>They have met their rule, so you can remove them. Transfusarr does not, because removing is off.</p>" }) }
+    if v.show == "done" { h.push(if auto { "<p class='dim hint'>Their rule is met. Each is removed once it has another seeder, unless you keep it.</p>" } else { "<p class='dim hint'>Their rule is met. Remove them yourself: removing is off.</p>" }) }
     h.push("<div class='scroll' data-scroll='list'>")
-    if some.is_empty() { h.push("<p class='dim hint'>No torrent matches these filters. <a href='/torrents'>Show all</a></p>") } else {
+    if some.is_empty() { h.push("<p class='dim hint'>No matches. <a href='/torrents'>Show all</a></p>") } else {
         h.push("<table class='list'><thead><tr>")
         for k in columns() {
             if (k.0 == "tracker" && !v.tracker.is_empty()) || (k.0 == "client" && (!many || !v.client.is_empty())) { continue }
