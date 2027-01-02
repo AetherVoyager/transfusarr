@@ -156,6 +156,53 @@ th{font-weight:400;color:var(--dim);text-align:left}th,td{padding:.7rem 1.5rem .
 @keyframes breathe{50%{opacity:.55}}
 @keyframes turn{to{transform:rotate(1turn)}}
 .torrents .does div{display:flex;gap:.4rem;justify-content:flex-end}.torrents .does .small{padding:.45rem .55rem}
+/* the Torrents page: filters, list and details, as in a torrent client */
+.full .wrap{max-width:none;padding-left:clamp(1rem,2vw,1.6rem);padding-right:clamp(1rem,2vw,1.6rem)}
+.full h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+.full main{padding-top:1rem}.full footer.wrap{padding-top:.7rem;padding-bottom:.7rem}
+.deck{display:grid;grid-template-columns:13rem minmax(0,1fr);border:1px solid var(--line);font-size:.87rem;line-height:1.45}
+.deck [data-scroll]{scrollbar-width:thin;scrollbar-color:#45403e transparent}
+.sift{display:block;border-right:1px solid var(--line);padding:.9rem 0;overflow:hidden auto}
+.sift h2{font-size:.95rem;color:var(--dim);margin:0;padding:0 1rem .25rem}.sift ul+h2{margin-top:1.1rem}
+.sift ul{list-style:none;margin:0;padding:0}
+.sift a{display:flex;gap:.6rem;justify-content:space-between;padding:.3rem 1rem;color:var(--text);text-decoration:none}
+.sift a span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sift a b{font-weight:400;color:var(--dim);font-variant-numeric:tabular-nums}
+.sift a::after{content:none}.sift a:hover{background:var(--raise)}.sift a.none{color:var(--dim)}
+.sift a.on,.sift a.on b{background:var(--clot);color:#fff}.sift a.on[id$="-"],.sift a.on[id$="-"] b{background:#262322}
+.deck :focus-visible{outline-offset:-2px}
+.work{display:flex;flex-direction:column;min-width:0;min-height:0}
+.find{padding:.6rem;border-bottom:1px solid var(--line)}.find input:not([type=checkbox]){margin:0;max-width:26rem;padding:.4rem .7rem}
+.hint{margin:0;padding:.7rem 1rem;max-width:none}
+.list{table-layout:fixed;min-width:62rem}
+.list th{position:sticky;top:0;z-index:1;background:var(--raise);padding:0;border:0;box-shadow:inset 0 -1px var(--line)}
+.list th a{display:block;padding:.45rem .5rem;color:var(--dim);text-decoration:none}.list th a:hover,.list th[aria-sort] a{color:var(--text)}
+.list th[aria-sort] a::after{content:" \2191"}.list th[aria-sort=descending] a::after{content:" \2193"}
+.list td{padding:.32rem .5rem;overflow:hidden;text-overflow:ellipsis}
+.list tr{position:relative;scroll-margin:2.4rem 0 .5rem}
+.list tbody tr:hover{background:var(--raise)}.list tbody tr.on{background:#3a1019}
+.c-size,.c-ratio,.c-sent,.c-dl,.c-ul{text-align:right}
+.c-size,.c-sent{width:5.6rem}.c-progress{width:9.4rem}.c-dl,.c-ul{width:6.1rem}.c-ratio{width:4.2rem}.c-left{width:9.8rem}.c-tracker,.c-client{width:7.6rem}
+@media(min-width:44.01rem) and (max-width:105rem){.list .c-sent,.list .c-client{display:none}}
+td.c-name div{display:flex;gap:.5rem;align-items:center}
+.c-name a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);text-decoration:none}.c-name a::after{content:"";position:absolute;inset:0}
+th.c-name a{overflow:visible}th.c-name a::after{position:static}
+.gauge{position:relative;height:1.35rem;background:#262322}
+.gauge i{background:#a91329}.gauge.seeds i{background:var(--clot)}.gauge.done i{background:#23492d}.gauge.ill i{background:#6b4a10}
+.gauge span{position:absolute;inset:0;padding:0 .5rem;line-height:1.35rem;color:#fff;font-size:.8rem;white-space:nowrap}
+.about{margin:0;padding:.9rem 1rem;border-top:1px solid var(--red);background:var(--raise);overflow-y:auto;flex:none;max-height:45%}
+.about .top{display:flex;flex-wrap:wrap;gap:.6rem 1.5rem;justify-content:space-between;align-items:flex-start}
+.about h2{flex:1 1 20rem;font-size:1.05rem;margin:0;overflow-wrap:anywhere}.about .row{gap:.5rem}
+.about dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr));gap:.6rem 1.6rem;margin:.9rem 0 0}
+.about dt{color:var(--dim)}.about dd{margin:0;overflow-wrap:anywhere}
+.sum{display:flex;flex-wrap:wrap;gap:.1rem 1.6rem;margin:0;padding:.45rem 1rem;max-width:none;border-top:1px solid var(--line);color:var(--dim);font-variant-numeric:tabular-nums}
+/* It fills the window, and only its parts scroll. */
+@media(min-width:44.01rem) and (min-height:32rem){
+  .full{height:100vh;height:100dvh}.full>header,.full>footer{flex:none}
+  .full main{flex:1;min-height:0;display:flex;flex-direction:column}
+  .deck{flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
+  .work .scroll{flex:1;min-height:0;overflow:auto}
+}
 pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:anywhere;color:#cfcac7}
 
 /* sign in */
@@ -184,6 +231,21 @@ pre{margin:0;font:inherit;font-size:.88rem;white-space:pre-wrap;overflow-wrap:an
   .torrents .what{order:-2}.torrents .far{order:-1}
   .torrents .does div{justify-content:flex-start}.torrents .does .small{padding:.7rem .85rem}
   .rows>li{grid-template-columns:minmax(0,1fr)}.rows .side{justify-content:flex-start}
+  /* filters become rows to swipe, the table becomes cards, the details a sheet at the bottom */
+  .full main.wrap{padding-left:0;padding-right:0}.full .note{margin-left:1rem;margin-right:1rem}
+  .deck{display:block;border-width:1px 0}
+  .sift{border:0;padding:.4rem 0}.sift h2,.sift ul+h2{margin:.3rem 0 0;padding:0 1rem;font-size:.85rem}
+  .sift ul,.list thead tr{display:flex;overflow-x:auto;scrollbar-width:none;padding:0 1rem;gap:.4rem}
+  .sift a{flex-direction:row;font-size:inherit;gap:.5rem;min-height:2.75rem;align-items:center;padding:0 .8rem;background:var(--raise);white-space:nowrap}
+  .find{border:0;padding:.5rem 1rem}.find input:not([type=checkbox]){max-width:none;padding:.65rem .7rem}
+  .list{display:block;min-width:0}.list thead,.list tbody{display:block}
+  .list th{position:static;flex:none;width:auto;background:none;box-shadow:none}.list th a{min-height:2.75rem;display:flex;gap:.3rem;align-items:center;padding:0 .5rem}
+  .list tbody tr{display:flex;flex-wrap:wrap;gap:.35rem 1rem;padding:.8rem 1rem;border-bottom:1px solid var(--line);color:var(--dim)}
+  .list td{width:auto;padding:0;border:0;text-align:left;white-space:normal}.list td:empty{display:none}
+  .list td.c-name,.list td.c-progress{flex:1 0 100%;order:-1}.list tbody tr{scroll-margin-bottom:66vh}.c-name a{white-space:normal;overflow-wrap:anywhere}
+  .list td[data-th]::before{content:attr(data-th) " "}.c-dl::before{content:"Down "}.c-ul::before{content:"Up "}th::before{content:none!important}
+  .about{position:fixed;z-index:2;inset:auto 0 0;max-height:65vh;max-height:65dvh;padding-bottom:max(1rem,env(safe-area-inset-bottom));box-shadow:0 -1rem 2rem #000a}
+  .about h2{flex-basis:100%}.about .small{min-height:2.75rem}.deck:has(.about){padding-bottom:60vh}
 }
 /* Animations follow the system, unless the button in the settings says otherwise. */
 @media(prefers-reduced-motion:reduce){html:not(.moving) *,html:not(.moving) ::before,html:not(.moving) ::after,html:not(.moving)::view-transition-group(*),html:not(.moving)::view-transition-old(*),html:not(.moving)::view-transition-new(*){animation:none!important;transition:none!important}}

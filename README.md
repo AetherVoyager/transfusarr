@@ -23,7 +23,7 @@ Written in [**Blood**](https://blood-lang.org), the language by [Anomaly](https:
 - **Patient with slow seedboxes.** A downloader that freezes on a busy disk is shown as slow, not as lost, and gets nothing new until it answers. You can also limit how many downloads run at once: releases over the limit wait up to a day for their turn, and a download that barely moves does not hold them up.
 - **Watches the disk.** It never takes a release that would not fit.
 - **Leaves your torrents alone.** It only touches what it added itself, marked with a tag (qBittorrent) or a label (Transmission, Deluge).
-- **Shows what may go.** The Torrents page says how long each torrent still has to seed, and which ones have met their rule.
+- **Shows what may go.** The Torrents page says how long each torrent still has to seed, and which ones have met their rule. You can filter, search and sort them, and click one for its details.
 - **Shows what pays.** The Stats page compares how much upload each size and resolution earned.
 - **Is small.** One program without a database, using about 13 MB of memory in our tests.
 
@@ -98,9 +98,9 @@ sudo systemctl enable --now transfusarr && journalctl -u transfusarr
 
 | Rule | It goes when |
 |---|---|
-| The days are done (default) | it was seeded for the required days plus the extra hours |
-| The days or the ratio are done | either is reached. Many sites still warn you if the days are missing |
-| The days and the ratio are done | both are reached |
+| The days are met (default) | it was seeded for the required days plus the extra hours |
+| The days or the ratio is met | either is reached. Many sites still warn you if the days are missing |
+| Both are met | both are reached |
 
 A finished torrent also waits until the tracker counts at least one more seeder besides you, so Transfusarr never lets one die. The count comes from the downloader, which refreshes it with each announce to the tracker. If it is not known, the torrent stays.
 

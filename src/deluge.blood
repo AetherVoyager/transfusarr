@@ -58,6 +58,12 @@ priv fn de_state(state: str, left: u64) -> str {
     }
 }
 
+/// Some versions send speeds with a fraction.
+priv fn rate_at(v: std.json.Value, key: str) -> u64 {
+    let n = if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
+    if n >= 1.0 { n.to_u64() } else { 0 }
+}
+
 /// An object with one entry per hash.
 pub fn de_parse(v: std.json.Value) -> Vec<Held> {
     let out: Vec<Held> = []
@@ -74,6 +80,7 @@ pub fn de_parse(v: std.json.Value) -> Vec<Held> {
             hash: keys[i].clone(), name: text_at(t, "name"), category: owner, tags: "transfusarr", state: de_state(text_at(t, "state"), left),
             size: size, uploaded: count_at(t, "total_uploaded"), seeded_s: count_at(t, "seeding_time"), left: left,
             up_limit: if kib > 0.0 { (kib * 1024.0 + 0.5).to_u64() } else { 0 }, seeders: count_at(t, "total_seeds"),
+            down_speed: rate_at(t, "download_payload_rate"), up_speed: rate_at(t, "upload_payload_rate"),
         })
     }
     out
@@ -90,7 +97,7 @@ priv fn de_labels(q: Client, sid: str) -> Vec<str> needs { http.Client } fails {
 pub fn de_list(q: Client, sid: str) -> Vec<Held> needs { http.Client } fails { Oops } {
     let mine = de_labels(q, sid)?
     if mine.is_empty() { return [] }
-    de_parse(de_call(q, sid, "core.get_torrents_status", "[{\"label\":${std.json.encode(mine)}},[\"name\",\"label\",\"state\",\"is_finished\",\"total_wanted\",\"total_remaining\",\"total_uploaded\",\"seeding_time\",\"max_upload_speed\",\"total_seeds\"]]")?)
+    de_parse(de_call(q, sid, "core.get_torrents_status", "[{\"label\":${std.json.encode(mine)}},[\"name\",\"label\",\"state\",\"is_finished\",\"total_wanted\",\"total_remaining\",\"total_uploaded\",\"seeding_time\",\"max_upload_speed\",\"total_seeds\",\"download_payload_rate\",\"upload_payload_rate\"]]")?)
 }
 
 /// Whose a torrent is: None when Deluge does not have it, "" when it is not ours.

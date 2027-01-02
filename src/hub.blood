@@ -88,8 +88,8 @@ pub fn carry_over(mut c: Config) -> Vec<str> {
 }
 
 priv fn bad_plan(stop: u64, cap: u64) -> Option<str> {
-    if cap > 0 && stop == 0 { return .Some("with a plan limit set, also set where grabbing stops") }
-    if cap > 0 && cap < stop { return .Some("the plan's upload limit is below the point where grabbing stops") }
+    if cap > 0 && stop == 0 { return .Some("with an upload limit, also fill in Stop grabbing at") }
+    if cap > 0 && cap < stop { return .Some("Stop grabbing at must not be above the upload limit") }
     .None
 }
 

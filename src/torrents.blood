@@ -1,0 +1,308 @@
+/// The Torrents page: filters at the side, a list that can be sorted, and the details of the one picked, as in a torrent client.
+/// What is shown is all in the address, so it works without a script and survives a reload.
+namespace transfusarr
+
+/// What the page shows, as its address says it.
+pub struct View {
+    pub show: str = ""
+    pub tracker: str = ""
+    pub client: str = ""
+    pub q: str = ""
+    pub sort: str = ""
+    /// Largest first, or Z to A.
+    pub down: bool = false
+    /// Hash of the torrent whose details are open.
+    pub pick: str = ""
+}
+
+/// The columns: key, title, and whether a first click puts the largest on top.
+priv fn columns() -> Vec<(str, str, bool)> {
+    [("name", "Name", false), ("size", "Size", true), ("progress", "Progress", true), ("dl", "Down", true), ("ul", "Up", true), ("ratio", "Ratio", true), ("sent", "Uploaded", true), ("left", "Time left", false), ("tracker", "Tracker", false), ("client", "Downloader", false)]
+}
+
+priv fn stages() -> Vec<(str, str)> {
+    [("", "All"), ("active", "Active"), ("downloading", "Downloading"), ("seeding", "Seeding"), ("done", "Done"), ("kept", "Kept"), ("look", "Needs a look")]
+}
+
+priv fn field(f: Vec<(str, str)>, key: str) -> str {
+    for p in f { if p.0 == key { return p.1.trim().clone() } }
+    ""
+}
+
+/// Reads the address. What is not known counts as not given.
+pub fn view_of(f: Vec<(str, str)>) -> View {
+    let v = View { tracker: field(f, "tracker"), client: field(f, "client"), q: field(f, "q"), down: field(f, "down") == "1" }
+    let show = field(f, "show")
+    for s in stages() { if s.0 == show { v.show = show.clone() } }
+    let sort = field(f, "sort")
+    for k in columns() { if k.0 == sort { v.sort = sort.clone() } }
+    if v.sort.is_empty() { v.down = false }
+    let pick = field(f, "pick")
+    if is_hash(pick) { v.pick = pick }
+    v
+}
+
+priv fn view_fields(v: View) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in [("show", v.show.clone()), ("tracker", v.tracker.clone()), ("client", v.client.clone()), ("q", v.q.clone()), ("sort", v.sort.clone()), ("down", if v.down { "1" } else { "" }), ("pick", v.pick.clone())] {
+        if !p.1.is_empty() { out.push((p.0.clone(), p.1.clone())) }
+    }
+    out
+}
+
+/// The part of the address after the question mark.
+pub fn view_query(v: View) -> str {
+    let s = ""
+    for p in view_fields(v) {
+        if !s.is_empty() { s.push("&") }
+        s.push("${p.0}=")
+        std.url.encode_component(mut s, p.1)
+    }
+    s
+}
+
+pub fn view_url(v: View) -> str {
+    let s = view_query(v)
+    if s.is_empty() { "/torrents" } else { "/torrents?$s" }
+}
+
+/// One torrent with what the filters ask about it.
+pub struct Row {
+    pub h: Held
+    pub stage: str
+    pub kept: bool
+    pub look: bool
+}
+
+pub fn rows_of(s: State, c: Option<Config>, held: Vec<Held>, now: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for p in ["downloading", "seeding", "done"] {
+        for h in in_phase(c, held, p) { out.push(Row { h: h.clone(), stage: p.clone(), kept: s.keep.contains(h.hash), look: needs_look(s, h, now) }) }
+    }
+    out
+}
+
+priv fn in_stage(r: Row, show: str) -> bool {
+    match show {
+        "" => true,
+        "active" => r.h.down_speed > 0 || r.h.up_speed > 0,
+        "kept" => r.kept,
+        "look" => r.look,
+        _ => r.stage == show,
+    }
+}
+
+/// Every word must be in the name, in any order.
+priv fn has_all(name: str, q: str) -> bool {
+    for w in q.split(" ") { if !w.is_empty() && !has_word(name, w) { return false } }
+    true
+}
+
+/// Whether the filters let it through. `but` is a filter to leave out, so that its own counts show what each choice would give.
+pub fn passes(v: View, r: Row, but: str) -> bool {
+    (but == "show" || in_stage(r, v.show))
+        && (but == "tracker" || v.tracker.is_empty() || r.h.category == v.tracker)
+        && (but == "client" || v.client.is_empty() || r.h.client == v.client)
+        && has_all(r.h.name, v.q)
+}
+
+/// The place of one torrent in a column: a number, or words.
+priv fn rank(c: Option<Config>, r: Row, sort: str) -> (u64, str) {
+    let h = r.h
+    match sort {
+        "name" => (0, std.text.ascii_lower_str(h.name)),
+        "tracker" => (0, h.category.clone()),
+        "client" => (0, h.client.clone()),
+        "size" => (h.size, ""),
+        "progress" => (if h.left > 0 { got_pct(h) } else if r.stage == "done" { 102 } else { 101 }, ""),
+        "dl" => (h.down_speed, ""),
+        "ul" => (h.up_speed, ""),
+        "ratio" => (ratio_pct(h), ""),
+        "sent" => (h.uploaded, ""),
+        "left" => (if r.stage == "done" { 0 } else if r.stage == "downloading" { 2_000_000_000 } else { 1 + (days_left(c, h) ?? 1_000_000_000) }, ""),
+        _ => (0, ""),
+    }
+}
+
+/// The rows that pass, in the order asked for; otherwise downloads first, then the ones closest to the end of their days.
+pub fn listed(v: View, c: Option<Config>, all: Vec<Row>) -> Vec<Row> {
+    let some: Vec<((u64, str), u64, Row)> = []
+    let n: u64 = 0
+    for r in all { if passes(v, r, "") { some.push((rank(c, r, v.sort), n, r.clone())); n += 1 } }
+    if !v.sort.is_empty() {
+        let words = v.sort == "name" || v.sort == "tracker" || v.sort == "client"
+        let down = v.down
+        some.sort_by({ a, b =>
+            // Equal ones keep their usual order, so that rows do not jump about.
+            let same_place = if words { a.0.1 == b.0.1 } else { a.0.0 == b.0.0 }
+            if same_place { a.1.cmp(b.1) }
+            else if words { if down { b.0.1.cmp(a.0.1) } else { a.0.1.cmp(b.0.1) } }
+            else if down { b.0.0.cmp(a.0.0) } else { a.0.0.cmp(b.0.0) }
+        })
+    }
+    let out: Vec<Row> = []
+    for x in some { out.push(x.2.clone()) }
+    out
+}
+
+pub fn got_pct(h: Held) -> u64 { if h.size == 0 { 0 } else { (h.size - std.num.min<u64>(h.left, h.size)) * 100 / h.size } }
+
+/// "1.4 MB/s"; nothing when nothing moves.
+pub fn speed(n: u64) -> str {
+    if n == 0 { return "" }
+    if n < 1024 { return "$n B/s" }
+    if n < 1_048_576 { return "${n / 1024} KB/s" }
+    let tenths = n * 10 / 1_048_576
+    "${tenths / 10}.${tenths % 10} MB/s"
+}
+
+/// The short word in the bar.
+priv fn bar_words(r: Row) -> str {
+    let word = match r.h.state {
+        "pausedUP" | "pausedDL" | "stoppedUP" | "stoppedDL" => "Paused",
+        "queuedUP" | "queuedDL" => "Queued",
+        "checkingUP" | "checkingDL" | "checkingResumeData" => "Checking",
+        "missingFiles" => "Files missing",
+        "error" => "Error",
+        "stalledDL" => "Waiting",
+        "metaDL" | "forcedMetaDL" => "Starting",
+        _ => if r.h.left > 0 { "Downloading" } else if r.stage == "done" { "Done" } else { "Seeding" },
+    }
+    if r.h.left > 0 { "$word ${got_pct(r.h)}%" } else { word }
+}
+
+/// What it still has to do, in a few words.
+priv fn time_left(c: Option<Config>, r: Row) -> str {
+    if r.stage == "downloading" { return "" }
+    if r.stage == "done" { return "<span class='ok'>done</span>" }
+    let .Some(left) = days_left(c, r.h) else { return "<span class='warn'>days not set</span>" }
+    let .Some(t) = tracker_of(c, r.h) else { return "" }
+    let goal = (t.rule == "both" || t.rule == "either") && ratio_pct(r.h) < t.ratio_pct
+    if !goal { return if left == 0 { "<span class='dim'>checking</span>" } else { span_words(left) } }
+    if left == 0 { return "ratio ${ratio(t.ratio_pct)}" }
+    "${span_words(left)} <span class='dim'>${if t.rule == "both" { "and" } else { "or" }} ${ratio(t.ratio_pct)}</span>"
+}
+
+priv fn side_link(group: str, key: str, text: str, n: u64, on: bool, to: View) -> str {
+    let mark = if on { " class='on' aria-current='true'" } else if n == 0 { " class='none'" } else { "" }
+    "<li><a id='f-$group-${esc(key)}' data-set='$group pick' href='${esc(view_url(to))}'$mark><span>${esc(text)}</span><b>$n</b></a></li>"
+}
+
+/// One group of filters by name: trackers or downloaders.
+priv fn side_names(title: str, group: str, v: View, all: Vec<Row>) -> str {
+    let names: Vec<(str, u64)> = []
+    let total: u64 = 0
+    for r in all {
+        let name = if group == "tracker" { r.h.category } else { r.h.client }
+        let n: u64 = if passes(v, r, group) { 1 } else { 0 }
+        total += n
+        let known = false
+        for i in 0..names.len() { if names[i].0 == name { names[i].1 += n; known = true } }
+        if !known { names.push((name.clone(), n)) }
+    }
+    names.sort_by({ a, b => a.0.cmp(b.0) })
+    let chosen = if group == "tracker" { v.tracker } else { v.client }
+    let h = "<h2>$title</h2><ul>"
+    h.push(side_link(group, "", "All", total, chosen.is_empty(), if group == "tracker" { View { tracker: "", pick: "", ..v.clone() } } else { View { client: "", pick: "", ..v.clone() } }))
+    for x in names {
+        let to = if group == "tracker" { View { tracker: x.0.clone(), pick: "", ..v.clone() } } else { View { client: x.0.clone(), pick: "", ..v.clone() } }
+        h.push(side_link(group, x.0, if x.0.is_empty() { "none" } else { x.0.clone() }, x.1, x.0 == chosen && !chosen.is_empty(), to))
+    }
+    h.push("</ul>")
+    h
+}
+
+priv fn side(v: View, all: Vec<Row>, many: bool) -> str {
+    let h = "<nav class='sift' aria-label='Filters' data-scroll='side'><h2>State</h2><ul>"
+    for s in stages() {
+        let n: u64 = 0
+        for r in all { if passes(v, r, "show") && in_stage(r, s.0) { n += 1 } }
+        h.push(side_link("show", s.0, s.1, n, s.0 == v.show, View { show: s.0.clone(), pick: "", ..v.clone() }))
+    }
+    h.push("</ul>${side_names("Trackers", "tracker", v, all)}")
+    if many { h.push(side_names("Downloaders", "client", v, all)) }
+    h.push("</nav>")
+    h
+}
+
+priv fn head_cell(v: View, key: str, title: str, big_first: bool) -> str {
+    let on = v.sort == key
+    let to = View { sort: key.clone(), down: if on { !v.down } else { big_first }, ..v.clone() }
+    let how = if !on { "" } else if v.down { " aria-sort='descending'" } else { " aria-sort='ascending'" }
+    "<th class='c-$key'$how><a id='o-$key' data-set='sort down' href='${esc(view_url(to))}'>$title</a></th>"
+}
+
+priv fn line(v: View, c: Option<Config>, r: Row, many: bool) -> str {
+    let t = r.h
+    let on = t.hash == v.pick
+    let to = View { pick: if on { "" } else { t.hash.clone() }, ..v.clone() }
+    let (cls, now) = if on { (" class='on'", " aria-current='true'") } else { ("", "") }
+    let marks = ""
+    if r.look { marks.push("<span class='warn' title='Needs a look'>${icon("alert")}</span>") }
+    if r.kept { marks.push("<span class='ok' title='Kept'>${icon("keep")}</span>") }
+    let kind = if r.look { " ill" } else if t.left > 0 { "" } else if r.stage == "done" { " done" } else { " seeds" }
+    let h = "<tr data-key='${esc(t.hash)}'$cls><td class='c-name'><div><a id='t-${esc(t.hash)}' data-set='pick' href='${esc(view_url(to))}' title='${esc(t.name)}'$now>${esc(t.name)}</a>$marks</div></td><td class='c-size'>${gb(t.size)}</td>"
+    h.push("<td class='c-progress'><div class='vein gauge$kind'><i data-flow='t-${esc(t.hash)}' style='--part:${filled(c, t)}'></i><span>${bar_words(r)}</span></div></td>")
+    h.push("<td class='c-dl'>${speed(t.down_speed)}</td><td class='c-ul'>${speed(t.up_speed)}</td><td class='c-ratio' data-th='Ratio'>${ratio(ratio_pct(t))}</td><td class='c-sent' data-th='Uploaded'>${gb(t.uploaded)}</td><td class='c-left' data-th='Left'>${time_left(c, r)}</td>")
+    if v.tracker.is_empty() { h.push("<td class='c-tracker'>${esc(t.category)}</td>") }
+    if many && v.client.is_empty() { h.push("<td class='c-client'>${esc(t.client)}</td>") }
+    h.push("</tr>")
+    h
+}
+
+priv fn fact(name: str, text: str) -> str { if text.is_empty() { "" } else { "<div><dt>$name</dt><dd>$text</dd></div>" } }
+
+/// Everything known about the picked torrent, and what can be done with it.
+priv fn details(v: View, s: State, c: Option<Config>, r: Row, now: u64) -> str {
+    let t = r.h
+    let (word, on, cls, tip) = if r.kept { ("Kept", "0", " on", "Let Transfusarr remove it again") } else { ("Keep", "1", "", "Never remove it automatically") }
+    let back = esc(view_query(v))
+    let to = if back.is_empty() { "" } else { "?$back" }
+    let h = "<section class='about' aria-label='Details' data-scroll='about'><div class='top'><h2>${esc(t.name)}</h2><div class='row'><form method='post' action='/torrent/keep'><input type='hidden' name='hash' value='${esc(t.hash)}'><input type='hidden' name='on' value='$on'><input type='hidden' name='view' value='$back'><button class='quiet small$cls' title='$tip'>${icon("keep")}$word</button></form><a class='btn quiet small' href='/torrent/${esc(t.hash)}/remove$to'>${icon("remove")}Remove</a><a class='btn quiet small' id='shut' data-set='pick' href='${esc(view_url(View { pick: "", ..v.clone() }))}'>Close</a></div></div><dl>"
+    let warn = caution(s, c, t, now)
+    h.push(fact("Status", "${state_words(t.state)}${if warn.is_empty() { "" } else { ", $warn" }}"))
+    h.push(fact("Size", if t.left > 0 { "${gb(t.size)}, ${gb(t.left)} to go" } else { gb(t.size) }))
+    h.push(fact("Speed", if t.down_speed + t.up_speed == 0 { "" } else { "${if t.down_speed > 0 { "${speed(t.down_speed)} down" } else { "" }}${if t.down_speed > 0 && t.up_speed > 0 { ", " } else { "" }}${if t.up_speed > 0 { "${speed(t.up_speed)} up" } else { "" }}" }))
+    h.push(fact("Uploaded", "${gb(t.uploaded)}, ratio ${ratio(ratio_pct(t))}"))
+    if t.left == 0 { h.push(fact("Seeded", duty(c, t).replace("seeded ", ""))) }
+    if tracker_of(c, t) is .Some(k) { h.push(fact("Rule", rule_words(k))) }
+    h.push(fact("Seeders", if t.seeders == 0 { "unknown" } else { "${t.seeders}" }))
+    h.push(fact("Upload limit", if t.up_limit == 0 { "" } else { speed(t.up_limit) }))
+    h.push(fact("Tracker", esc(t.category)))
+    h.push(fact("Downloader", esc(t.client)))
+    h.push("</dl></section>")
+    h
+}
+
+pub fn torrents(l: Live, c: Option<Config>, v: View, now: u64) -> str {
+    if l.held.is_empty() { return "<p class='dim'>No torrents from Transfusarr yet.</p>" }
+    let auto = if c is .Some(x) { x.remove } else { false }
+    let many = if c is .Some(x) { x.clients.len() > 1 } else { false }
+    let all = rows_of(l.state, c, l.held, now)
+    let some = listed(v, c, all)
+    let h = "<div class='deck'>${side(v, all, many)}<div class='work'><form class='find' method='get' action='/torrents' role='search'>"
+    for p in view_fields(View { q: "", pick: "", ..v.clone() }) { h.push("<input type='hidden' name='${p.0}' value='${esc(p.1)}'>") }
+    h.push("<input type='search' id='q' name='q' value='${esc(v.q)}' placeholder='Search by name' aria-label='Search by name' autocomplete='off'></form>")
+    if v.show == "done" { h.push(if auto { "<p class='dim hint'>Their rule is met. Each is removed once it has another seeder, unless you keep it.</p>" } else { "<p class='dim hint'>Their rule is met. Remove them yourself: removing is off.</p>" }) }
+    h.push("<div class='scroll' data-scroll='list'>")
+    if some.is_empty() { h.push("<p class='dim hint'>No matches. <a href='/torrents'>Show all</a></p>") } else {
+        h.push("<table class='list'><thead><tr>")
+        for k in columns() {
+            if (k.0 == "tracker" && !v.tracker.is_empty()) || (k.0 == "client" && (!many || !v.client.is_empty())) { continue }
+            h.push(head_cell(v, k.0, k.1, k.2))
+        }
+        h.push("</tr></thead><tbody>")
+        for r in some { h.push(line(v, c, r, many)) }
+        h.push("</tbody></table>")
+    }
+    h.push("</div>")
+    if !v.pick.is_empty() { for r in all { if r.h.hash == v.pick { h.push(details(v, l.state, c, r, now)); break } } }
+    let size: u64 = 0
+    let sent: u64 = 0
+    let dl: u64 = 0
+    let ul: u64 = 0
+    for r in some { size += r.h.size; sent += r.h.uploaded; dl += r.h.down_speed; ul += r.h.up_speed }
+    let count = if some.len() == all.len() { "${all.len()} torrents" } else { "${some.len()} of ${all.len()} torrents" }
+    h.push("<p class='sum'><span>$count</span><span>${gb(size)}</span><span>${gb(sent)} uploaded</span><span>down ${if dl == 0 { "0 KB/s" } else { speed(dl) }}</span><span>up ${if ul == 0 { "0 KB/s" } else { speed(ul) }}</span></p></div></div>")
+    h
+}
